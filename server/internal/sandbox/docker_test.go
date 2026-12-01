@@ -112,7 +112,7 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func validSpec() Spec {
 	return Spec{
 		Name: "rea-job-1", Image: "rea-runner", Command: []string{"dsh", "--profile", "headless", "task"},
-		Env: []string{"ZENMUX_API_KEY=secret-value"}, SamplePath: "/data/uploads/abc", SampleTarget: "/in/sample.apk",
+		Env: []string{"DEEPSEEK_API_KEY=secret-value"}, SamplePath: "/data/uploads/abc", SampleTarget: "/in/sample.apk",
 		Network: "bridge", Runtime: "runsc", MemoryBytes: 4 << 30, CPUs: 2, PIDs: 512, Labels: map[string]string{"job": "1"},
 	}
 }

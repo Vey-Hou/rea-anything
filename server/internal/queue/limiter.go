@@ -61,7 +61,7 @@ type Request struct {
 }
 
 func DefaultLimits() Limits {
-	return Limits{MaxQueued: 50, OwnerActive: 1, OwnerDaily: 3, IPHourly: 10, IPPlatformDaily: 5}
+	return Limits{MaxQueued: 50, OwnerActive: 50, OwnerDaily: 0, IPHourly: 0, IPPlatformDaily: 0}
 }
 
 func ipSubject(ip string) string {
@@ -175,7 +175,7 @@ func (l *Limiter) check(ctx context.Context, req Request) error {
 	if err != nil {
 		return err
 	}
-	if fromIP >= l.Limits.IPHourly {
+	if l.Limits.IPHourly > 0 && fromIP >= l.Limits.IPHourly {
 		return &LimitedError{Reason: "too many uploads from this network", RetryAfter: ipWindow}
 	}
 	if !req.PlatformKey {
@@ -185,8 +185,8 @@ func (l *Limiter) check(ctx context.Context, req Request) error {
 	if err != nil {
 		return err
 	}
-	if platformFromIP >= l.Limits.IPPlatformDaily {
-		return &LimitedError{Reason: "daily limit for free analyses from this address reached", RetryAfter: ownerWindow}
+	if l.Limits.IPPlatformDaily > 0 && platformFromIP >= l.Limits.IPPlatformDaily {
+		return &LimitedError{Reason: "daily analysis limit from this address reached", RetryAfter: ownerWindow}
 	}
 	if req.Owner == "" {
 		return nil
@@ -198,8 +198,8 @@ func (l *Limiter) check(ctx context.Context, req Request) error {
 	if err != nil {
 		return err
 	}
-	if daily >= l.Limits.OwnerDaily {
-		return &LimitedError{Reason: "daily limit for free analyses reached", RetryAfter: ownerWindow}
+	if l.Limits.OwnerDaily > 0 && daily >= l.Limits.OwnerDaily {
+		return &LimitedError{Reason: "daily analysis limit reached", RetryAfter: ownerWindow}
 	}
 	return nil
 }

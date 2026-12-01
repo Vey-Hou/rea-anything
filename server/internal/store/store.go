@@ -561,22 +561,6 @@ func (s *Store) AttachKey(ctx context.Context, jobID, owner string, sealedKey []
 	return tx.Commit()
 }
 
-func (s *Store) PublicJobFor(ctx context.Context, sha256 string) (string, error) {
-	var id string
-	err := s.db.QueryRowContext(ctx,
-		`SELECT j.id FROM jobs j JOIN uploads u ON u.id = j.upload_id
-		 WHERE u.sha256 = ? AND `+publiclyListed+`
-		 ORDER BY j.finished_at DESC, j.id DESC LIMIT 1`,
-		sha256).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	if err != nil {
-		return "", fmt.Errorf("find public job: %w", err)
-	}
-	return id, nil
-}
-
 func (s *Store) TypicalRunSeconds(ctx context.Context, recent int) (seconds float64, err error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT finished_at - started_at FROM jobs WHERE status = ? AND started_at IS NOT NULL AND finished_at IS NOT NULL AND finished_at >= started_at
@@ -736,6 +720,7 @@ func (s *Store) Findings(ctx context.Context, jobID string, afterSeq int) (findi
 }
 
 type Listing struct {
+	Filename   string
 	Job        Job
 	Kind       string
 	Size       int64
@@ -750,29 +735,13 @@ const originsOf = `(SELECT COUNT(DISTINCT json_extract(e.value, '$.origin.kind')
 	FROM findings f, json_each(CASE WHEN json_valid(f.evidence) THEN f.evidence ELSE '[]' END) e
 	WHERE f.job_id = j.id AND json_extract(e.value, '$.origin.key') IS NOT NULL)`
 
-var hasConditions = map[string]string{
-	"network":     `EXISTS (SELECT 1 FROM findings f WHERE f.job_id = j.id AND f.category = 'network')`,
-	"third_party": `EXISTS (SELECT 1 FROM findings f WHERE f.job_id = j.id AND f.category = 'third_party')`,
-	"permission":  `EXISTS (SELECT 1 FROM findings f WHERE f.job_id = j.id AND f.category = 'permission')`,
-	"notable":     `EXISTS (SELECT 1 FROM findings f WHERE f.job_id = j.id AND f.category IN ('risk', 'packer'))`,
-	"inferred":    `EXISTS (SELECT 1 FROM findings f WHERE f.job_id = j.id AND f.confidence != 'observed')`,
-	"observed":    `(EXISTS (SELECT 1 FROM findings f WHERE f.job_id = j.id) AND NOT EXISTS (SELECT 1 FROM findings f WHERE f.job_id = j.id AND f.confidence != 'observed'))`,
-}
-
-var HasNames = []string{"network", "third_party", "permission", "notable", "inferred", "observed"}
-
-func KnownHas(name string) bool {
-	_, ok := hasConditions[name]
-	return ok
-}
-
 func (s *Store) list(ctx context.Context, action, where, order string, args ...any) (listings []Listing, err error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT j.id, j.status, j.overview, j.error, j.taken_down, j.created_at, j.finished_at, u.kind, u.size,
+		`SELECT j.id, j.status, j.overview, j.error, j.taken_down, j.created_at, j.finished_at, u.kind, u.size, u.filename,
 		 COALESCE((SELECT group_concat(category, ',') FROM (SELECT category FROM findings f WHERE f.job_id = j.id ORDER BY seq)), ''),
 		 `+originsOf+`, (SELECT COUNT(*) FROM findings f WHERE f.job_id = j.id AND f.confidence != 'observed'),
 		 COALESCE(a.app_id, ''), COALESCE(a.version, '')
-		 FROM jobs j JOIN uploads u ON u.id = j.upload_id LEFT JOIN job_apps a ON a.job_id = j.id WHERE `+where+` ORDER BY `+order+` LIMIT ?`, args...)
+		 FROM jobs j JOIN uploads u ON u.id = j.upload_id LEFT JOIN job_apps a ON a.job_id = j.id WHERE `+where+` ORDER BY `+order, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", action, err)
 	}
@@ -782,7 +751,7 @@ func (s *Store) list(ctx context.Context, action, where, order string, args ...a
 		var created int64
 		var finished sql.NullInt64
 		var categories string
-		if err := rows.Scan(&item.Job.ID, &item.Job.Status, &item.Job.Overview, &item.Job.Error, &item.Job.TakenDown, &created, &finished, &item.Kind, &item.Size, &categories, &item.Origins, &item.Inferred, &item.AppID, &item.Version); err != nil {
+		if err := rows.Scan(&item.Job.ID, &item.Job.Status, &item.Job.Overview, &item.Job.Error, &item.Job.TakenDown, &created, &finished, &item.Kind, &item.Size, &item.Filename, &categories, &item.Origins, &item.Inferred, &item.AppID, &item.Version); err != nil {
 			return nil, fmt.Errorf("%s: %w", action, err)
 		}
 		item.Job.CreatedAt, item.Job.FinishedAt = fromMillis(created), optionalTime(finished)
@@ -792,112 +761,6 @@ func (s *Store) list(ctx context.Context, action, where, order string, args ...a
 		listings = append(listings, item)
 	}
 	return listings, rows.Err()
-}
-
-type PublicFilter struct {
-	Query          string
-	Origin         string
-	Has            []string
-	Kinds          []string
-	BeforeFinished time.Time
-	AfterID        string
-}
-
-var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-
-func (f PublicFilter) base(withKinds, withHas bool) (string, []any) {
-	where := publiclyListed
-	args := []any{}
-	if withKinds && len(f.Kinds) > 0 {
-		where += ` AND u.kind IN (?` + strings.Repeat(`, ?`, len(f.Kinds)-1) + `)`
-		for _, kind := range f.Kinds {
-			args = append(args, kind)
-		}
-	}
-	if f.Query != "" {
-		pattern := `%` + likeEscaper.Replace(f.Query) + `%`
-		where += ` AND (json_extract(CASE WHEN json_valid(j.overview) THEN j.overview ELSE '{}' END, '$.app_name') LIKE ? ESCAPE '\'
-			OR json_extract(CASE WHEN json_valid(j.overview) THEN j.overview ELSE '{}' END, '$.headline') LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM findings f WHERE f.job_id = j.id AND f.category = 'identity'
-			AND (f.label LIKE ? ESCAPE '\' OR f.summary LIKE ? ESCAPE '\')))`
-		args = append(args, pattern, pattern, pattern, pattern)
-	}
-	if f.Origin != "" {
-		where += ` AND EXISTS (SELECT 1 FROM findings f, json_each(CASE WHEN json_valid(f.evidence) THEN f.evidence ELSE '[]' END) e
-			WHERE f.job_id = j.id AND json_extract(e.value, '$.origin.key') LIKE ? ESCAPE '\')`
-		args = append(args, `%`+likeEscaper.Replace(f.Origin)+`%`)
-	}
-	if withHas {
-		for _, name := range f.Has {
-			if condition, ok := hasConditions[name]; ok {
-				where += ` AND ` + condition
-			}
-		}
-	}
-	return where, args
-}
-
-func (s *Store) ListPublic(ctx context.Context, filter PublicFilter, limit int) ([]Listing, error) {
-	where, args := filter.base(true, true)
-	if !filter.BeforeFinished.IsZero() {
-		where += ` AND (j.finished_at < ? OR (j.finished_at = ? AND j.id > ?))`
-		args = append(args, millis(filter.BeforeFinished), millis(filter.BeforeFinished), filter.AfterID)
-	}
-	return s.list(ctx, "list public jobs", where, `j.finished_at DESC, j.id`, append(args, limit)...)
-}
-
-type Facets struct {
-	Total int
-	Kinds map[string]int
-	Has   map[string]int
-}
-
-func (s *Store) PublicFacets(ctx context.Context, filter PublicFilter) (facets Facets, err error) {
-	facets = Facets{Kinds: map[string]int{}, Has: map[string]int{}}
-	where, args := filter.base(true, true)
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs j JOIN uploads u ON u.id = j.upload_id WHERE `+where, args...).Scan(&facets.Total); err != nil {
-		return Facets{}, fmt.Errorf("public facets: %w", err)
-	}
-	where, args = filter.base(true, false)
-	columns := make([]string, 0, len(HasNames))
-	for _, name := range HasNames {
-		together := hasConditions[name]
-		for _, chosen := range filter.Has {
-			if condition, ok := hasConditions[chosen]; ok && chosen != name {
-				together += ` AND ` + condition
-			}
-		}
-		columns = append(columns, `COALESCE(SUM(CASE WHEN `+together+` THEN 1 ELSE 0 END), 0)`)
-	}
-	counts := make([]int, len(HasNames))
-	targets := make([]any, len(HasNames))
-	for i := range counts {
-		targets[i] = &counts[i]
-	}
-	if err := s.db.QueryRowContext(ctx, `SELECT `+strings.Join(columns, ", ")+` FROM jobs j JOIN uploads u ON u.id = j.upload_id WHERE `+where, args...).Scan(targets...); err != nil {
-		return Facets{}, fmt.Errorf("public facets: %w", err)
-	}
-	for i, name := range HasNames {
-		facets.Has[name] = counts[i]
-	}
-	where, args = filter.base(false, true)
-	rows, err := s.db.QueryContext(ctx, `SELECT u.kind, COUNT(*) FROM jobs j JOIN uploads u ON u.id = j.upload_id WHERE `+where+` GROUP BY u.kind`, args...)
-	if err != nil {
-		return Facets{}, fmt.Errorf("public facets: %w", err)
-	}
-	defer func() { err = errors.Join(err, rows.Close()) }()
-	for rows.Next() {
-		var kind string
-		var count int
-		if err := rows.Scan(&kind, &count); err != nil {
-			return Facets{}, fmt.Errorf("public facets: %w", err)
-		}
-		facets.Kinds[kind] = count
-	}
-	return facets, rows.Err()
-}
-
-func (s *Store) ListByOwner(ctx context.Context, owner string, limit int) ([]Listing, error) {
-	return s.list(ctx, "list owner jobs", `j.owner = ?`, `j.created_at DESC, j.id`, owner, limit)
 }
 
 func (s *Store) DeleteJob(ctx context.Context, id, owner string, now time.Time) (orphan *Upload, err error) {
@@ -918,16 +781,13 @@ func (s *Store) DeleteJob(ctx context.Context, id, owner string, now time.Time) 
 	if err != nil {
 		return nil, fmt.Errorf("delete job: %w", err)
 	}
-	switch status {
-	case StatusRunning:
+	if status == StatusRunning {
 		return nil, fmt.Errorf("delete job: %w", ErrJobRunning)
-	case StatusCompleted:
-		return nil, fmt.Errorf("delete job: %w", ErrJobPublished)
 	}
 	if err := dropJobRecords(ctx, tx, id); err != nil {
 		return nil, fmt.Errorf("delete job: %w", err)
 	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE id = ? AND owner = ? AND status NOT IN (?, ?)`, id, owner, StatusRunning, StatusCompleted)
+	result, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE id = ? AND owner = ? AND status != ?`, id, owner, StatusRunning)
 	if err := expectOneRow(result, err, "delete job", ErrJobRunning); err != nil {
 		return nil, err
 	}
@@ -1138,4 +998,8 @@ func (s *Store) RewriteEvidence(ctx context.Context, rewrite func([]Evidence) bo
 		return 0, fmt.Errorf("commit evidence rewrite: %w", err)
 	}
 	return len(pending), nil
+}
+
+func (s *Store) ListByOwner(ctx context.Context, owner string) ([]Listing, error) {
+	return s.list(ctx, "list owner jobs", `j.owner = ?`, `j.created_at DESC, j.id`, owner)
 }

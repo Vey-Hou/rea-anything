@@ -67,9 +67,9 @@ for pkg in $(git ls-files 'package.json' '*/package.json' | grep -v '^tools/noco
   [ -z "$touched" ] && continue
 
   printf '== web: %s\n' "$dir"
-  pnpm -C "$dir" run --if-present lint
-  pnpm -C "$dir" run --if-present typecheck
-  pnpm -C "$dir" run --if-present test
+  (cd "$dir" && pnpm run --if-present lint)
+  (cd "$dir" && pnpm run --if-present typecheck)
+  (cd "$dir" && pnpm run --if-present test)
 done
 
 printf 'check passed (%s)\n' "$mode"

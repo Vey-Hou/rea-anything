@@ -17,8 +17,6 @@ services:
     environment:
       API_ORIGIN: http://api:8080
       SITE_URL: ${REA_SITE_URL:-http://localhost:3000}
-      SOURCE_URL: ${REA_SOURCE_URL:-}
-      SITE_INDEXABLE: ${REA_SITE_INDEXABLE:-}
     tmpfs: ["/tmp"]
     networks: [front]
     depends_on: [api]
@@ -43,20 +41,14 @@ services:
       - -uploads=/data/uploads
       - -trusted-proxies=${REA_EDGE_ADDRESS:-172.30.250.10},${REA_FRONT_PROXY_ADDRESS:-}
       - -accept=${REA_ACCEPT:-apk,elf,pe,macho,zip,gzip,tar,xz,deb,rpm,appimage,xapk,apks,electron,asar,jar,war,dotnet,ipa,pkg,netbundle,dmg,msi,7z,nsis,inno}
-      - -ip-hourly=${REA_IP_HOURLY:-10}
-      - -ip-platform-daily=${REA_IP_PLATFORM_DAILY:-5}
-      - -owner-daily=${REA_OWNER_DAILY:-3}
+      - -ip-hourly=${REA_IP_HOURLY:-0}
+      - -ip-platform-daily=${REA_IP_PLATFORM_DAILY:-0}
+      - -owner-daily=${REA_OWNER_DAILY:-0}
       - -max-upload-bytes=${REA_MAX_UPLOAD_BYTES:-524288000}
       - -min-free-bytes=${REA_MIN_FREE_BYTES:-2147483648}
       - -worker-lanes=${REA_CONCURRENCY:-1}
-      - -byok-lanes=${REA_BYOK_CONCURRENCY:-1}
-      - -remote-lanes=${REA_REMOTE_LANES:-0}
       - -metrics-addr=0.0.0.0:9090
-      - -link-fetch=${REA_LINK_FETCH:-true}
       - -secure-cookies=${REA_SECURE_COOKIES:-false}
-    environment:
-      REA_KEY_SEAL_SECRET: ${REA_KEY_SEAL_SECRET:-}
-      REA_EXECUTOR_SAMPLE_KEY: ${REA_EXECUTOR_SAMPLE_KEY:-}
     volumes: ["${REA_DATA_DIR:?set REA_DATA_DIR to an absolute host path}:/data"]
     tmpfs: ["/tmp"]
     networks: [front]
@@ -70,7 +62,6 @@ services:
       - -uploads=/data/uploads
       - -host-uploads=${REA_DATA_DIR}/uploads
       - -ledger=/data/spend.jsonl
-      - -user-ledger=/data/user-spend.jsonl
       - -docker-host=tcp://socket-proxy:2375
       - -image=${REA_RUNNER_IMAGE:-rea-runner}
       - -network=rea-sandbox
@@ -81,15 +72,11 @@ services:
       - -daily-limit=${REA_DAILY_LIMIT_USD:-3.00}
       - -total-limit=${REA_TOTAL_LIMIT_USD:-5.00}
       - -concurrency=${REA_CONCURRENCY:-1}
-      - -byok-concurrency=${REA_BYOK_CONCURRENCY:-1}
-      - -executor-listen=${REA_EXECUTOR_LISTEN:-}
-      - -runner-digest=${REA_RUNNER_DIGEST:-}
-      - -remote-lanes=${REA_REMOTE_LANES:-0}
-      - -executor-public-base=${REA_EXECUTOR_PUBLIC_BASE:-}
     environment:
-      ZENMUX_API_KEY: ${ZENMUX_API_KEY:?set ZENMUX_API_KEY}
-      REA_KEY_SEAL_SECRET: ${REA_KEY_SEAL_SECRET:-}
-      REA_EXECUTOR_TOKEN: ${REA_EXECUTOR_TOKEN:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:?set DEEPSEEK_API_KEY}
+      DEEPSEEK_INPUT_USD_PER_MTOK: ${DEEPSEEK_INPUT_USD_PER_MTOK:-0.30}
+      DEEPSEEK_CACHE_USD_PER_MTOK: ${DEEPSEEK_CACHE_USD_PER_MTOK:-0.006}
+      DEEPSEEK_OUTPUT_USD_PER_MTOK: ${DEEPSEEK_OUTPUT_USD_PER_MTOK:-1.20}
     volumes: ["${REA_DATA_DIR}:/data"]
     tmpfs: ["/tmp"]
     networks: [control, egress]
@@ -109,7 +96,7 @@ services:
   egress-proxy:
     <<: *hardened
     build: ./egress-proxy
-    command: ["-listen", ":3128", "-allow", "zenmux.ai:443"]
+    command: ["-listen", ":3128", "-allow", "api.deepseek.com:443"]
     networks:
       sandbox:
         ipv4_address: ${REA_EGRESS_ADDRESS:-172.30.251.10}

@@ -1,8 +1,0 @@
-[Unit]
-Description=Encrypted snapshot of the rea database
-After=docker.service
-Requires=docker.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/rea-backup

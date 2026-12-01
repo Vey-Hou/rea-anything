@@ -285,8 +285,8 @@ func TestSameFileFromTheSameOwnerReturnsTheEarlierJobUnlessARerunIsAsked(t *test
 		t.Fatalf("the newest job for this file is the one still queued: %d %+v", resp.StatusCode, pending)
 	}
 	resp, stranger := post("", "/api/uploads")
-	if resp.StatusCode != http.StatusOK || !stranger.Reused || !stranger.Public || stranger.JobID != first.JobID {
-		t.Fatalf("another owner is offered the completed public job, never the queued one: %d %+v", resp.StatusCode, stranger)
+	if resp.StatusCode != http.StatusCreated || stranger.Reused || stranger.JobID == first.JobID {
+		t.Fatalf("another owner must get a new private job: %d %+v", resp.StatusCode, stranger)
 	}
 	f.api.Uploads.PartBytes = 1 << 20
 	data := apk(t)
@@ -397,38 +397,6 @@ func TestRetryIsRefusedOnceTheOriginalFileIsGone(t *testing.T) {
 	resp, data := f.do(t, http.MethodPost, "/api/jobs/"+first.JobID+"/retry", first.OwnerToken, "", nil)
 	if resp.StatusCode != http.StatusGone || !strings.Contains(string(data), "upload it again") {
 		t.Fatalf("%d %s", resp.StatusCode, data)
-	}
-}
-
-func TestOwnKeyJobWaitsOnlyForItsOwnLane(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
-	f.upload(t, "")
-	if _, err := f.api.Store.ClaimNextJob(ctx, f.api.Now()); err != nil {
-		t.Fatal(err)
-	}
-	platform, own := f.upload(t, ""), f.upload(t, "")
-	f.headers = map[string]string{modelKeyHeader: userKey}
-	if resp, data := f.do(t, http.MethodPost, "/api/jobs/"+own.JobID+"/key", own.OwnerToken, "", nil); resp.StatusCode != http.StatusOK {
-		t.Fatalf("%d %s", resp.StatusCode, data)
-	}
-	f.headers = nil
-	f.api.WorkerLanes = estimate.Lanes{Platform: 1, User: 1}
-	if view := f.waitOf(t, platform.OwnerToken, platform.JobID); view.OwnKeyWait == nil || *view.OwnKeyWait != 0 {
-		t.Fatalf("the platform job is told it could start at once with its own key: %+v", view)
-	}
-	if view := f.waitOf(t, own.OwnerToken, own.JobID); view.OwnKeyWait != nil {
-		t.Fatalf("a job that already has its own key gets no offer: %+v", view)
-	}
-	if view := f.waitOf(t, own.OwnerToken, own.JobID); view.WaitSeconds != 0 || view.QueuePosition != 1 || len(view.Ahead) != 0 {
-		t.Fatalf("an idle own-key lane starts it at once: %+v", view)
-	}
-	if view := f.waitOf(t, platform.OwnerToken, platform.JobID); view.WaitSeconds != 150 || len(view.Ahead) != 1 {
-		t.Fatalf("own-key jobs never hold up platform jobs: %+v", view)
-	}
-	f.api.WorkerLanes = estimate.Lanes{Platform: 1}
-	if view := f.waitOf(t, own.OwnerToken, own.JobID); view.WaitSeconds <= 150 || view.QueuePosition != 2 || len(view.Ahead) != 2 {
-		t.Fatalf("without its own lane it waits for the platform queue: %+v", view)
 	}
 }
 

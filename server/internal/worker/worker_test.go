@@ -176,7 +176,7 @@ func TestCompletedJobStoresValidatedFindingsAndReport(t *testing.T) {
 		t.Fatalf("the evidence must carry where it came from: %+v", place)
 	}
 	spec := box.specs[0]
-	if spec.Name != "rea-job-j1" || spec.SamplePath != h.sample || spec.SampleTarget != "/in/sample.apk" || spec.WorkingDir != "/etc/runner/profiles/apk" || spec.Env[0] != "ZENMUX_API_KEY="+testKey {
+	if spec.Name != "rea-job-j1" || spec.SamplePath != h.sample || spec.SampleTarget != "/in/sample.apk" || spec.WorkingDir != "/etc/runner/profiles/apk" || spec.Env[0] != "DEEPSEEK_API_KEY="+testKey {
 		t.Fatalf("%+v", spec)
 	}
 	if strings.Contains(h.logs.String(), testKey) {
@@ -256,9 +256,9 @@ func TestMissingSampleAndPricingFailures(t *testing.T) {
 	}
 
 	h = newHarness(t, &fakeSandbox{})
-	h.worker.Rates = func(context.Context) (cost.Rates, error) { return cost.Rates{}, errors.New("zenmux down") }
+	h.worker.Rates = func(context.Context) (cost.Rates, error) { return cost.Rates{}, errors.New("deepseek down") }
 	done = h.runOne(t, "j2")
-	if done.Status != store.StatusFailed || len(h.box.specs) != 0 || strings.Contains(done.Error, "zenmux") {
+	if done.Status != store.StatusFailed || len(h.box.specs) != 0 || strings.Contains(done.Error, "deepseek") {
 		t.Fatalf("%+v", done)
 	}
 }
@@ -386,7 +386,7 @@ func TestUserKeyJobUsesThatKeyAndASeparateLedger(t *testing.T) {
 	if job.Status != store.StatusCompleted || strings.Contains(job.Report, ownKey) {
 		t.Fatalf("%+v", job)
 	}
-	if box.specs[0].Env[0] != "ZENMUX_API_KEY="+ownKey {
+	if box.specs[0].Env[0] != "DEEPSEEK_API_KEY="+ownKey {
 		t.Fatalf("sandbox got %q", box.specs[0].Env)
 	}
 	if strings.Contains(h.logs.String(), ownKey) {
@@ -483,7 +483,7 @@ func TestProxyAndHostUploadMapping(t *testing.T) {
 		t.Fatalf("%+v", job)
 	}
 	spec := box.specs[0]
-	want := []string{"ZENMUX_API_KEY=" + testKey, "HTTPS_PROXY=http://egress-proxy:3128", "HTTP_PROXY=http://egress-proxy:3128", "NODE_USE_ENV_PROXY=1"}
+	want := []string{"DEEPSEEK_API_KEY=" + testKey, "HTTPS_PROXY=http://egress-proxy:3128", "HTTP_PROXY=http://egress-proxy:3128", "NODE_USE_ENV_PROXY=1"}
 	if strings.Join(spec.Env, "|") != strings.Join(want, "|") {
 		t.Fatalf("env %v", spec.Env)
 	}
@@ -644,7 +644,7 @@ func TestArchiveIsInspectedWithoutTheModelThenAnalyzedAsWhatItHolds(t *testing.T
 	if !strings.HasPrefix(command, "unpack -in /in/sample -out /scratch/unpacked -max-total-bytes 2147483648 -choose -prepare /tmp/prepared -expect elf -- dsh ") || !strings.Contains(command, "/etc/runner/profiles/elf/tools.patch.yml") {
 		t.Fatalf("%q", command)
 	}
-	if analyze.Network != "rea-sandbox" || analyze.WorkingDir != "/etc/runner/profiles/elf" || analyze.Env[0] != "ZENMUX_API_KEY="+testKey {
+	if analyze.Network != "rea-sandbox" || analyze.WorkingDir != "/etc/runner/profiles/elf" || analyze.Env[0] != "DEEPSEEK_API_KEY="+testKey {
 		t.Fatalf("%+v", analyze)
 	}
 	if analyze.MemoryBytes != 6<<30 {
@@ -1081,7 +1081,7 @@ func TestOwnKeyLaneRunsBesidePlatformLane(t *testing.T) {
 		first[spec.Labels["job"]] = spec.Env[0]
 	}
 	shared.mu.Unlock()
-	if len(first) != 2 || first["p1"] == "" || first["own"] != "ZENMUX_API_KEY="+ownKey {
+	if len(first) != 2 || first["p1"] == "" || first["own"] != "DEEPSEEK_API_KEY="+ownKey {
 		t.Fatalf("lanes started %v", first)
 	}
 	close(shared.release)

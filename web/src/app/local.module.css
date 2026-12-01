@@ -1,0 +1,26 @@
+.main { max-width: 1120px; margin: 0 auto; padding: 56px 28px 80px; }
+.heading { font-size: clamp(28px, 4vw, 42px); font-weight: 550; letter-spacing: -.04em; margin: 0 0 12px; }
+.note { color: #a6a6a0; font-size: 14px; line-height: 1.7; }
+.panel { padding: 28px; margin-top: 28px; border: 1px solid #30302d; border-radius: 16px; background: #161615; }
+.drop { display: grid; gap: 16px; justify-items: center; padding: 40px 20px; border: 1px dashed #62625a; border-radius: 12px; text-align: center; }
+.dropOver { border-color: #ff6b2b; background: #ff6b2b0d; }
+.button { display: inline-flex; align-items: center; justify-content: center; padding: 10px 18px; min-height: 42px; border: 1px solid #51514c; border-radius: 8px; background: #efefe8; color: #181816; font: inherit; font-size: 14px; cursor: pointer; text-decoration: none; }
+.button:disabled { opacity: .5; cursor: wait; }
+.secondary { background: transparent; color: #e9e9e1; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.error { color: #ffb4a0; line-height: 1.6; }
+.progress { width: 100%; accent-color: #ff6b2b; }
+.grid { display: grid; gap: 16px; margin-top: 24px; }
+.card { padding: 20px; border: 1px solid #30302d; border-radius: 12px; background: #161615; }
+.card h2 { font-size: 18px; margin: 0 0 10px; }
+.card p { line-height: 1.7; white-space: pre-wrap; }
+.card a { color: #f0f0e8; }
+.meta { display: flex; flex-wrap: wrap; gap: 10px 24px; color: #a6a6a0; font-size: 13px; margin: 18px 0; }
+.split { display: flex; justify-content: space-between; align-items: start; gap: 20px; flex-wrap: wrap; }
+.code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.7; padding: 16px; border-radius: 8px; background: #0f0f0e; }
+.label { color: #ff9c70; font-size: 12px; }
+.tabs { display: flex; gap: 8px; margin-top: 24px; }
+.tabs button[aria-pressed=true] { border-color: #ff6b2b; }
+@media (max-width: 600px) { .main { padding: 32px 18px 56px; } .panel { padding: 18px; } }
+
+.report { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }

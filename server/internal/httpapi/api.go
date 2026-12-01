@@ -14,9 +14,7 @@ import (
 
 	"rea-anything/server/internal/endpoint"
 	"rea-anything/server/internal/estimate"
-	"rea-anything/server/internal/keys"
 	"rea-anything/server/internal/queue"
-	"rea-anything/server/internal/remote"
 	"rea-anything/server/internal/store"
 	"rea-anything/server/internal/upload"
 )
@@ -25,8 +23,6 @@ const (
 	fileField         = "file"
 	multipartOverhead = 1 << 20
 	modelKeyHeader    = "X-Model-Key"
-	publishHeader     = "X-Publish-Result"
-	publishAgreed     = "agreed"
 )
 
 type API struct {
@@ -36,15 +32,12 @@ type API struct {
 	Now     func() time.Time
 	Events  EventSettings
 	Limiter *queue.Limiter
-	Sealer  *keys.Sealer
-	Links   *remote.Fetcher
 
-	TrustedIPHeader   string
-	TrustedProxies    []netip.Prefix
-	WorkerLanes       estimate.Lanes
-	SecureCookies     bool
-	BodyPace          BodyPace
-	ExecutorSampleKey string
+	TrustedIPHeader string
+	TrustedProxies  []netip.Prefix
+	WorkerLanes     estimate.Lanes
+	SecureCookies   bool
+	BodyPace        BodyPace
 
 	ranges rangeCache
 }
@@ -63,7 +56,6 @@ type createdView struct {
 	Upload     uploadView `json:"upload"`
 	OwnerToken string     `json:"owner_token,omitempty"`
 	Reused     bool       `json:"reused,omitempty"`
-	Public     bool       `json:"public,omitempty"`
 }
 
 type jobUploadView struct {
@@ -97,7 +89,6 @@ type jobView struct {
 	Overview      json.RawMessage     `json:"overview,omitempty"`
 	Findings      []store.Finding     `json:"findings"`
 	Endpoints     []endpoint.Endpoint `json:"endpoints"`
-	App           *jobAppView         `json:"app,omitempty"`
 }
 
 type errorView struct {
@@ -117,7 +108,6 @@ func (a *API) unsupported(w http.ResponseWriter, rejected *upload.UnsupportedErr
 
 func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/uploads", a.createUpload)
-	mux.HandleFunc("POST /api/uploads/links", a.fetchUpload)
 	mux.HandleFunc("POST /api/uploads/sessions", a.beginUpload)
 	mux.HandleFunc("GET /api/uploads/sessions/{id}", a.uploadProgress)
 	mux.HandleFunc("PUT /api/uploads/sessions/{id}", a.appendUpload)
@@ -125,16 +115,10 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/jobs/{id}", a.getJob)
 	mux.HandleFunc("DELETE /api/jobs/{id}", a.deleteJob)
 	mux.HandleFunc("POST /api/jobs/{id}/retry", a.retryJob)
-	mux.HandleFunc("POST /api/jobs/{id}/key", a.attachKey)
 	mux.HandleFunc("GET /api/jobs/{id}/events", a.streamJob)
-	mux.HandleFunc("GET /api/public", a.listPublic)
-	mux.HandleFunc("GET /api/public/facets", a.publicFacets)
-	mux.HandleFunc("GET /api/apps", a.listApps)
-	mux.HandleFunc("GET /api/apps/{id}", a.getApp)
 	mux.HandleFunc("GET /api/mine", a.listMine)
 	mux.HandleFunc("GET /api/queue", a.queueDepth)
 	mux.HandleFunc("GET /api/formats", a.listFormats)
-	mux.HandleFunc("GET /api/executor/samples/{upload}/{expires}/{signature}", a.executorSample)
 }
 
 func (a *API) respond(w http.ResponseWriter, status int, body any) {
@@ -227,61 +211,13 @@ func (a *API) refuse(w http.ResponseWriter, err error) {
 	}
 }
 
-func (a *API) sealUserKey(w http.ResponseWriter, userKey, jobID string) ([]byte, bool) {
-	if userKey == "" {
-		return nil, true
-	}
-	sealed, err := a.Sealer.Seal(userKey, jobID)
-	if err != nil {
-		a.Log.Printf("seal user key: %v", err)
-		a.fail(w, http.StatusInternalServerError, "the supplied key could not be accepted")
-		return nil, false
-	}
-	return sealed, true
-}
-
-func public(job store.Job) bool {
-	return job.Status == store.StatusCompleted && !job.TakenDown
-}
-
-func (a *API) agreedToPublish(w http.ResponseWriter, r *http.Request) bool {
-	if r.Header.Get(publishHeader) == publishAgreed {
-		return true
-	}
-	a.fail(w, http.StatusPreconditionRequired, "every result is published once the analysis completes; send "+publishHeader+": "+publishAgreed+" to accept")
-	return false
-}
-
-func (a *API) userKey(w http.ResponseWriter, r *http.Request) (string, bool) {
-	userKey := r.Header.Get(modelKeyHeader)
-	if userKey == "" {
-		return "", true
-	}
-	if a.Sealer == nil {
-		a.fail(w, http.StatusBadRequest, "bring-your-own-key is not enabled on this server")
-		return "", false
-	}
-	if err := keys.ValidateUserKey(userKey); err != nil {
-		a.fail(w, http.StatusBadRequest, "the supplied model key is not valid")
-		return "", false
-	}
-	return userKey, true
-}
-
 func (a *API) createUpload(w http.ResponseWriter, r *http.Request) {
-	if !a.agreedToPublish(w, r) {
-		return
-	}
 	if !a.pace(w, r) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, a.Uploads.MaxBytes+multipartOverhead)
-	userKey, ok := a.userKey(w, r)
-	if !ok {
-		return
-	}
 	owner, known := knownOwner(r)
-	request := queue.Request{Owner: owner, ClientIP: a.clientIP(r), PlatformKey: userKey == ""}
+	request := queue.Request{Owner: owner, ClientIP: a.clientIP(r), PlatformKey: true}
 	pass, admitted := a.admit(w, r, request)
 	if !admitted {
 		return
@@ -314,30 +250,21 @@ func (a *API) createUpload(w http.ResponseWriter, r *http.Request) {
 	if _, err := io.Copy(io.Discard, r.Body); err != nil {
 		a.Log.Printf("drain upload body: %v", err)
 	}
-	a.enqueue(w, r, saved, owner, userKey, issued, &request)
+	a.enqueue(w, r, saved, owner, issued, &request)
 }
 
 const rerunParameter = "rerun"
 
-func (a *API) reuse(w http.ResponseWriter, r *http.Request, saved store.Upload, owner, userKey, issued string) bool {
+func (a *API) reuse(w http.ResponseWriter, r *http.Request, saved store.Upload, owner, issued string) bool {
 	if r.URL.Query().Get(rerunParameter) == "1" {
 		return false
 	}
 	earlier, err := a.Store.ReusableJob(r.Context(), owner, saved.SHA256)
 	if errors.Is(err, store.ErrNotFound) {
-		return a.offerPublic(w, r, saved, issued)
+		return false
 	}
 	if err != nil {
 		a.Log.Printf("find earlier job: %v", err)
-		return false
-	}
-	job, err := a.Store.GetJob(r.Context(), earlier)
-	if err != nil {
-		a.Log.Printf("load earlier job: %v", err)
-		return false
-	}
-	wantsOwnKey, usesOwnKey := userKey != "", job.KeySource == store.KeyUser
-	if job.Status != store.StatusCompleted && wantsOwnKey != usesOwnKey {
 		return false
 	}
 	if err := a.Uploads.Discard(r.Context(), saved); err != nil {
@@ -345,25 +272,6 @@ func (a *API) reuse(w http.ResponseWriter, r *http.Request, saved store.Upload, 
 	}
 	a.respond(w, http.StatusOK, createdView{
 		JobID: earlier, OwnerToken: issued, Reused: true,
-		Upload: uploadView{SHA256: saved.SHA256, Filename: saved.Filename, Kind: saved.Kind, Size: saved.Size, ExpiresAt: saved.ExpiresAt.UTC()},
-	})
-	return true
-}
-
-func (a *API) offerPublic(w http.ResponseWriter, r *http.Request, saved store.Upload, issued string) bool {
-	published, err := a.Store.PublicJobFor(r.Context(), saved.SHA256)
-	if errors.Is(err, store.ErrNotFound) {
-		return false
-	}
-	if err != nil {
-		a.Log.Printf("find public job: %v", err)
-		return false
-	}
-	if err := a.Uploads.Discard(r.Context(), saved); err != nil {
-		a.Log.Printf("discard duplicate upload: %v", err)
-	}
-	a.respond(w, http.StatusOK, createdView{
-		JobID: published, OwnerToken: issued, Reused: true, Public: true,
 		Upload: uploadView{SHA256: saved.SHA256, Filename: saved.Filename, Kind: saved.Kind, Size: saved.Size, ExpiresAt: saved.ExpiresAt.UTC()},
 	})
 	return true
@@ -397,11 +305,11 @@ func (a *API) discardBlocked(r *http.Request, saved store.Upload) {
 	}
 }
 
-func (a *API) enqueue(w http.ResponseWriter, r *http.Request, saved store.Upload, owner, userKey, issued string, record *queue.Request) {
+func (a *API) enqueue(w http.ResponseWriter, r *http.Request, saved store.Upload, owner, issued string, record *queue.Request) {
 	if a.blockedSample(w, r, saved) {
 		return
 	}
-	if a.reuse(w, r, saved, owner, userKey, issued) {
+	if a.reuse(w, r, saved, owner, issued) {
 		return
 	}
 	jobID, err := upload.NewID()
@@ -410,11 +318,7 @@ func (a *API) enqueue(w http.ResponseWriter, r *http.Request, saved store.Upload
 		a.fail(w, http.StatusInternalServerError, "analysis could not be queued")
 		return
 	}
-	sealed, ok := a.sealUserKey(w, userKey, jobID)
-	if !ok {
-		return
-	}
-	if err := a.Store.CreateJob(r.Context(), store.Job{ID: jobID, UploadID: saved.ID, Owner: owner, CreatedAt: a.Now()}, sealed); err != nil {
+	if err := a.Store.CreateJob(r.Context(), store.Job{ID: jobID, UploadID: saved.ID, Owner: owner, CreatedAt: a.Now()}, nil); err != nil {
 		if errors.Is(err, store.ErrTakenDown) {
 			a.discardBlocked(r, saved)
 			a.refuseTakenDown(w)
@@ -429,13 +333,9 @@ func (a *API) enqueue(w http.ResponseWriter, r *http.Request, saved store.Upload
 			a.Log.Printf("record rate event: %v", err)
 		}
 	}
-	source := store.KeyPlatform
-	if sealed != nil {
-		source = store.KeyUser
-	}
 	a.respond(w, http.StatusCreated, createdView{
 		JobID:      jobID,
-		KeySource:  source,
+		KeySource:  store.KeyPlatform,
 		OwnerToken: issued,
 		Upload:     uploadView{SHA256: saved.SHA256, Filename: saved.Filename, Kind: saved.Kind, Size: saved.Size, ExpiresAt: saved.ExpiresAt.UTC()},
 	})
@@ -450,7 +350,7 @@ func (a *API) visibleJob(r *http.Request) (store.Job, bool, error) {
 		return store.Job{}, false, err
 	}
 	owner, known := knownOwner(r)
-	if (known && owner == job.Owner) || public(job) {
+	if known && owner == job.Owner {
 		return job, true, nil
 	}
 	return store.Job{}, false, nil
@@ -503,14 +403,7 @@ func (a *API) getJob(w http.ResponseWriter, r *http.Request) {
 	if !mine {
 		view.OwnKey = nil
 	}
-	var app *jobAppView
-	if known, found, err := a.Store.JobApp(r.Context(), job.ID); err != nil {
-		a.Log.Printf("load job app: %v", err)
-	} else if found {
-		app = toJobApp(known)
-	}
 	a.respond(w, http.StatusOK, jobView{
-		App:      app,
 		Expected: view.Expected, Ahead: view.Ahead,
 		Mine: mine, TakenDown: job.TakenDown, KeySource: keySource, Upload: file,
 		ID: job.ID, Status: job.Status, QueuePosition: position, WaitSeconds: view.Wait, OwnKeyWait: view.OwnKey,
@@ -534,9 +427,6 @@ func (a *API) deleteJob(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrJobRunning):
 		a.fail(w, http.StatusConflict, "a running analysis cannot be deleted; wait until it ends")
 		return
-	case errors.Is(err, store.ErrJobPublished):
-		a.fail(w, http.StatusConflict, "a completed analysis is public and is removed only on request by email")
-		return
 	case err != nil:
 		a.Log.Printf("delete job: %v", err)
 		a.fail(w, http.StatusInternalServerError, "job could not be deleted")
@@ -551,48 +441,7 @@ func (a *API) deleteJob(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (a *API) attachKey(w http.ResponseWriter, r *http.Request) {
-	userKey, ok := a.userKey(w, r)
-	if !ok {
-		return
-	}
-	if userKey == "" {
-		a.fail(w, http.StatusBadRequest, "no model key was supplied")
-		return
-	}
-	owner, known := knownOwner(r)
-	job, err := a.Store.GetJob(r.Context(), r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) || (err == nil && (!known || job.Owner != owner)) {
-		a.fail(w, http.StatusNotFound, "job not found")
-		return
-	}
-	if err != nil {
-		a.Log.Printf("load job: %v", err)
-		a.fail(w, http.StatusInternalServerError, "job could not be loaded")
-		return
-	}
-	sealed, ok := a.sealUserKey(w, userKey, job.ID)
-	if !ok {
-		return
-	}
-	err = a.Store.AttachKey(r.Context(), job.ID, owner, sealed, a.Now())
-	if errors.Is(err, store.ErrInvalidTransition) {
-		a.fail(w, http.StatusConflict, "a key can only be added while the analysis is still queued on the platform's allowance")
-		return
-	}
-	if err != nil {
-		a.Log.Printf("attach key: %v", err)
-		a.fail(w, http.StatusInternalServerError, "the supplied key could not be accepted")
-		return
-	}
-	a.respond(w, http.StatusOK, map[string]string{"job_id": job.ID, "key_source": store.KeyUser})
-}
-
 func (a *API) retryJob(w http.ResponseWriter, r *http.Request) {
-	userKey, ok := a.userKey(w, r)
-	if !ok {
-		return
-	}
 	owner, known := knownOwner(r)
 	job, err := a.Store.GetJob(r.Context(), r.PathValue("id"))
 	if errors.Is(err, store.ErrNotFound) || (err == nil && (!known || job.Owner != owner)) {
@@ -622,7 +471,7 @@ func (a *API) retryJob(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, http.StatusGone, "the original file has been deleted; upload it again")
 		return
 	}
-	request := queue.Request{Owner: owner, ClientIP: a.clientIP(r), PlatformKey: userKey == ""}
+	request := queue.Request{Owner: owner, ClientIP: a.clientIP(r), PlatformKey: true}
 	pass, admitted := a.admit(w, r, request)
 	if !admitted {
 		return
@@ -634,11 +483,7 @@ func (a *API) retryJob(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, http.StatusInternalServerError, "analysis could not be queued")
 		return
 	}
-	sealed, ok := a.sealUserKey(w, userKey, jobID)
-	if !ok {
-		return
-	}
-	if err := a.Store.CreateJob(r.Context(), store.Job{ID: jobID, UploadID: saved.ID, Owner: owner, CreatedAt: a.Now()}, sealed); err != nil {
+	if err := a.Store.CreateJob(r.Context(), store.Job{ID: jobID, UploadID: saved.ID, Owner: owner, CreatedAt: a.Now()}, nil); err != nil {
 		if errors.Is(err, store.ErrTakenDown) {
 			a.refuseTakenDown(w)
 			return
@@ -650,12 +495,8 @@ func (a *API) retryJob(w http.ResponseWriter, r *http.Request) {
 	if err := a.Limiter.Record(r.Context(), request); err != nil {
 		a.Log.Printf("record rate event: %v", err)
 	}
-	source := store.KeyPlatform
-	if sealed != nil {
-		source = store.KeyUser
-	}
 	a.respond(w, http.StatusCreated, createdView{
-		JobID: jobID, KeySource: source,
+		JobID: jobID, KeySource: store.KeyPlatform,
 		Upload: uploadView{SHA256: saved.SHA256, Filename: saved.Filename, Kind: saved.Kind, Size: saved.Size, ExpiresAt: saved.ExpiresAt.UTC()},
 	})
 }

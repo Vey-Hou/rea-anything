@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"io"
 	"log"
 	"mime/multipart"
@@ -19,23 +18,18 @@ import (
 	"testing"
 	"time"
 
-	"rea-anything/server/internal/appid"
-	"rea-anything/server/internal/endpoint"
 	"rea-anything/server/internal/filekind"
-	"rea-anything/server/internal/keys"
-	"rea-anything/server/internal/origin"
 	"rea-anything/server/internal/queue"
 	"rea-anything/server/internal/store"
 	"rea-anything/server/internal/upload"
 )
 
 type fixture struct {
-	api               *API
-	server            *httptest.Server
-	dir               string
-	headers           map[string]string
-	withholdAgreement bool
-	logs              *strings.Builder
+	api     *API
+	server  *httptest.Server
+	dir     string
+	headers map[string]string
+	logs    *strings.Builder
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -47,13 +41,8 @@ func newFixture(t *testing.T) *fixture {
 	}
 	dir := filepath.Join(root, "uploads")
 	logs := &strings.Builder{}
-	sealer, err := keys.NewSealer(strings.Repeat("ab", keys.SecretBytes))
-	if err != nil {
-		t.Fatal(err)
-	}
 	api := &API{
 		Limiter: &queue.Limiter{Store: db, Limits: queue.Limits{MaxQueued: 50, OwnerActive: 50, OwnerDaily: 50, IPHourly: 500, IPPlatformDaily: 500}, Now: time.Now},
-		Sealer:  sealer,
 		Store:   db,
 		Uploads: &upload.Service{Store: db, Dir: dir, MaxBytes: 64 << 10, Accept: filekind.NewSet(filekind.APK), TTL: time.Hour, Now: time.Now},
 		Log:     log.New(logs, "", 0),
@@ -115,9 +104,6 @@ func (f *fixture) do(t *testing.T, method, path, token, contentType string, body
 	req, err := http.NewRequest(method, f.server.URL+path, body)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !f.withholdAgreement {
-		req.Header.Set(publishHeader, publishAgreed)
 	}
 	for name, value := range f.headers {
 		req.Header.Set(name, value)
@@ -268,22 +254,6 @@ func TestUnfinishedJobIsHiddenFromOthers(t *testing.T) {
 	}
 }
 
-func TestPublicJobIsReadableByAnyone(t *testing.T) {
-	f := newFixture(t)
-	created := f.upload(t, "")
-	ctx := context.Background()
-	if _, err := f.api.Store.ClaimNextJob(ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.api.Store.FinishJob(ctx, created.JobID, store.Result{Status: store.StatusCompleted, Report: "done"}, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	resp, data := f.do(t, http.MethodGet, "/api/jobs/"+created.JobID, "", "", nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"report":"done"`) {
-		t.Fatalf("%d %s", resp.StatusCode, data)
-	}
-}
-
 func TestRejectedUploads(t *testing.T) {
 	f := newFixture(t)
 	cases := map[string]struct {
@@ -314,53 +284,6 @@ func TestRejectedUploads(t *testing.T) {
 
 const userKey = "sk-user-supplied-key-0123456789"
 
-func TestUserKeyIsSealedNeverEchoedOrLogged(t *testing.T) {
-	f := newFixture(t)
-	f.headers = map[string]string{modelKeyHeader: userKey}
-	resp, data := f.post(t, "", "file", "app.apk", apk(t))
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("%d %s", resp.StatusCode, data)
-	}
-	var created createdView
-	if err := json.Unmarshal(data, &created); err != nil {
-		t.Fatal(err)
-	}
-	if created.KeySource != store.KeyUser {
-		t.Fatalf("%+v", created)
-	}
-	if strings.Contains(string(data), userKey) || strings.Contains(f.logs.String(), userKey) {
-		t.Fatal("user key echoed or logged")
-	}
-	sealed, err := f.api.Store.TakeJobKey(context.Background(), created.JobID)
-	if err != nil || bytes.Contains(sealed, []byte(userKey)) {
-		t.Fatalf("stored key is not sealed: %v", err)
-	}
-	opened, err := f.api.Sealer.Open(sealed, created.JobID)
-	if err != nil || opened != userKey {
-		t.Fatalf("%q %v", opened, err)
-	}
-	_, jobData := f.do(t, http.MethodGet, "/api/jobs/"+created.JobID, created.OwnerToken, "", nil)
-	if strings.Contains(string(jobData), userKey) {
-		t.Fatal("job view contains the user key")
-	}
-}
-
-func TestInvalidOrUnsupportedUserKeyIsRejected(t *testing.T) {
-	f := newFixture(t)
-	f.headers = map[string]string{modelKeyHeader: "short"}
-	if resp, _ := f.post(t, "", "file", "app.apk", apk(t)); resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("short key: %d", resp.StatusCode)
-	}
-	f.headers = map[string]string{modelKeyHeader: userKey}
-	f.api.Sealer = nil
-	if resp, _ := f.post(t, "", "file", "app.apk", apk(t)); resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("sealer disabled: %d", resp.StatusCode)
-	}
-	if n := f.stored(t); n != 0 {
-		t.Errorf("%d files stored for rejected keys", n)
-	}
-}
-
 func TestPlatformKeyUploadsAreRateLimited(t *testing.T) {
 	f := newFixture(t)
 	f.api.Limiter.Limits = queue.Limits{MaxQueued: 50, OwnerActive: 1, OwnerDaily: 50, IPHourly: 500, IPPlatformDaily: 500}
@@ -373,8 +296,8 @@ func TestPlatformKeyUploadsAreRateLimited(t *testing.T) {
 		t.Fatalf("limited upload was stored: %d files", n)
 	}
 	f.headers = map[string]string{modelKeyHeader: userKey}
-	if resp, data := f.post(t, first.OwnerToken, "file", "app.apk", apk(t)); resp.StatusCode != http.StatusCreated {
-		t.Fatalf("own-key upload limited: %d %s", resp.StatusCode, data)
+	if resp, data := f.post(t, first.OwnerToken, "file", "app.apk", apk(t)); resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("request header bypassed local limits: %d %s", resp.StatusCode, data)
 	}
 }
 
@@ -391,8 +314,8 @@ func TestFreshOwnerTokensShareTheAddressDailyQuota(t *testing.T) {
 		t.Fatalf("reason would be shown as a different limit in the web app: %s", data)
 	}
 	f.headers = map[string]string{modelKeyHeader: userKey}
-	if resp, data := f.post(t, "", "file", "app.apk", apk(t)); resp.StatusCode != http.StatusCreated {
-		t.Fatalf("own-key upload limited by the free quota: %d %s", resp.StatusCode, data)
+	if resp, data := f.post(t, "", "file", "app.apk", apk(t)); resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("request header bypassed local limits by the free quota: %d %s", resp.StatusCode, data)
 	}
 }
 
@@ -440,157 +363,6 @@ func (f *fixture) finish(t *testing.T, jobID string) {
 func (f *fixture) postJSON(t *testing.T, path, token, body string) (reply, []byte) {
 	t.Helper()
 	return f.do(t, http.MethodPost, path, token, "application/json", strings.NewReader(body))
-}
-
-func TestCompletedJobIsPublicAndHidesOwnerDetails(t *testing.T) {
-	f := newFixture(t)
-	created := f.upload(t, "")
-	path := "/api/jobs/" + created.JobID
-	if resp, _ := f.do(t, http.MethodGet, path, "", "", nil); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("unfinished job visible to others: %d", resp.StatusCode)
-	}
-	f.finish(t, created.JobID)
-	resp, data := f.do(t, http.MethodGet, path, created.OwnerToken, "", nil)
-	var mine jobView
-	if err := json.Unmarshal(data, &mine); err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("%d %s %v", resp.StatusCode, data, err)
-	}
-	if !mine.Mine || mine.Upload.Filename != "app.apk" || mine.KeySource != store.KeyPlatform {
-		t.Fatalf("%+v", mine)
-	}
-	if mine.Upload.ExpiresAt == nil || mine.Upload.ExpiresAt.After(time.Now()) {
-		t.Fatalf("the owner is told the original file went when the analysis completed: %+v", mine.Upload)
-	}
-	_, data = f.do(t, http.MethodGet, path, "", "", nil)
-	var public jobView
-	if err := json.Unmarshal(data, &public); err != nil {
-		t.Fatal(err)
-	}
-	if public.Mine || public.Upload.Filename != "" || public.Upload.ExpiresAt != nil || public.KeySource != "" || public.Upload.SHA256 == "" || public.Upload.Size == 0 {
-		t.Fatalf("public view %+v", public)
-	}
-	if resp, _ := f.postJSON(t, path+"/visibility", created.OwnerToken, `{"visibility":"private"}`); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("visibility can still be changed: %d", resp.StatusCode)
-	}
-	if resp, _ := f.do(t, http.MethodDelete, path, created.OwnerToken, "", nil); resp.StatusCode != http.StatusConflict {
-		t.Fatalf("owner can still delete: %d", resp.StatusCode)
-	}
-	if resp, _ := f.do(t, http.MethodGet, path, "", "", nil); resp.StatusCode != http.StatusOK {
-		t.Fatalf("job no longer public: %d", resp.StatusCode)
-	}
-}
-
-func TestUploadsNeedAgreementToPublish(t *testing.T) {
-	f := newFixture(t)
-	f.withholdAgreement = true
-	if resp, data := f.post(t, "", "file", "app.apk", apk(t)); resp.StatusCode != http.StatusPreconditionRequired || !strings.Contains(string(data), publishHeader) {
-		t.Fatalf("upload: %d %s", resp.StatusCode, data)
-	}
-	if resp, _ := f.postJSON(t, "/api/uploads/sessions", "", `{"filename":"app.apk","size":10}`); resp.StatusCode != http.StatusPreconditionRequired {
-		t.Fatalf("session: %d", resp.StatusCode)
-	}
-	if f.stored(t) != 0 {
-		t.Fatal("a refused upload was stored")
-	}
-}
-
-func TestOwnerDeletesOnlyJobsThatWereNeverPublished(t *testing.T) {
-	f := newFixture(t)
-	created := f.upload(t, "")
-	other := f.upload(t, "")
-	path := "/api/jobs/" + created.JobID
-	if resp, _ := f.do(t, http.MethodDelete, path, "", "", nil); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("anonymous delete: %d", resp.StatusCode)
-	}
-	if resp, _ := f.do(t, http.MethodDelete, path, other.OwnerToken, "", nil); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("another owner's delete: %d", resp.StatusCode)
-	}
-	if _, err := f.api.Store.ClaimNextJob(context.Background(), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if resp, _ := f.do(t, http.MethodDelete, path, created.OwnerToken, "", nil); resp.StatusCode != http.StatusConflict {
-		t.Fatalf("delete while running: %d", resp.StatusCode)
-	}
-	if err := f.api.Store.FinishJob(context.Background(), created.JobID, store.Result{Status: store.StatusCompleted, Report: "r"}, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if resp, data := f.do(t, http.MethodDelete, path, created.OwnerToken, "", nil); resp.StatusCode != http.StatusConflict || !strings.Contains(string(data), "email") {
-		t.Fatalf("deleted a published job: %d %s", resp.StatusCode, data)
-	}
-	if resp, _ := f.do(t, http.MethodGet, path, "", "", nil); resp.StatusCode != http.StatusOK {
-		t.Fatalf("published job gone: %d", resp.StatusCode)
-	}
-	before := f.stored(t)
-	if resp, data := f.do(t, http.MethodDelete, "/api/jobs/"+other.JobID, other.OwnerToken, "", nil); resp.StatusCode != http.StatusNoContent || len(data) != 0 {
-		t.Fatalf("cancel a queued job: %d %s", resp.StatusCode, data)
-	}
-	if n := f.stored(t); n != before-1 {
-		t.Fatalf("stored after cancelling: %d of %d", n, before)
-	}
-	for _, target := range []string{"/api/jobs/" + other.JobID, "/api/jobs/" + other.JobID + "/events"} {
-		if resp, _ := f.do(t, http.MethodGet, target, other.OwnerToken, "", nil); resp.StatusCode != http.StatusNotFound {
-			t.Fatalf("%s after cancelling: %d", target, resp.StatusCode)
-		}
-	}
-}
-
-func decodeList(t *testing.T, data []byte) []listingView {
-	t.Helper()
-	var list listView
-	if err := json.Unmarshal(data, &list); err != nil {
-		t.Fatalf("%s: %v", data, err)
-	}
-	return list.Jobs
-}
-
-func TestPublicAndOwnListings(t *testing.T) {
-	f := newFixture(t)
-	shared := f.upload(t, "")
-	f.finish(t, shared.JobID)
-	hidden := f.upload(t, shared.OwnerToken)
-	other := f.upload(t, "")
-
-	_, data := f.do(t, http.MethodGet, "/api/public", "", "", nil)
-	public := decodeList(t, data)
-	if len(public) != 1 || public[0].ID != shared.JobID || public[0].AppName != "Level" || public[0].Headline != "Offline level." || public[0].Categories == nil {
-		t.Fatalf("%+v", public)
-	}
-	if strings.Contains(string(data), "app.apk") || strings.Contains(string(data), hidden.JobID) {
-		t.Fatalf("public list leaks private data: %s", data)
-	}
-	_, data = f.do(t, http.MethodGet, "/api/mine", shared.OwnerToken, "", nil)
-	if mine := decodeList(t, data); len(mine) != 2 || mine[0].ID != hidden.JobID {
-		t.Fatalf("%+v", mine)
-	}
-	_, data = f.do(t, http.MethodGet, "/api/mine", other.OwnerToken, "", nil)
-	if mine := decodeList(t, data); len(mine) != 1 || mine[0].ID != other.JobID {
-		t.Fatalf("%+v", mine)
-	}
-	_, data = f.do(t, http.MethodGet, "/api/mine", "", "", nil)
-	if mine := decodeList(t, data); len(mine) != 0 {
-		t.Fatalf("anonymous list %+v", mine)
-	}
-}
-
-func TestTakedownHidesTheJob(t *testing.T) {
-	f := newFixture(t)
-	created := f.upload(t, "")
-	path := "/api/jobs/" + created.JobID
-	f.finish(t, created.JobID)
-	if resp, _ := f.postJSON(t, path+"/reports", "", `{"reason":"on-site reports moved to GitHub"}`); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("on-site report endpoint still answers: %d", resp.StatusCode)
-	}
-	if _, err := f.api.Store.Takedown(context.Background(), created.JobID, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if resp, _ := f.do(t, http.MethodGet, path, "", "", nil); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("taken-down job still public: %d", resp.StatusCode)
-	}
-	_, data := f.do(t, http.MethodGet, path, created.OwnerToken, "", nil)
-	var mine jobView
-	if err := json.Unmarshal(data, &mine); err != nil || !mine.TakenDown {
-		t.Fatalf("%s %v", data, err)
-	}
 }
 
 func TestQueueDepth(t *testing.T) {
@@ -715,317 +487,5 @@ func TestInstallersAreNotAnalyzedAsTheProgramsTheyWrap(t *testing.T) {
 	}
 	if levels := f.formats(t); levels["pe"] != "full" || levels["nsis"] != "unsupported" || levels["inno"] != "unsupported" || levels["apk"] != "unsupported" {
 		t.Fatalf("the format table must follow what uploads actually get: %v", levels)
-	}
-}
-
-func TestEvidenceOriginReachesOwnerAndPublicViewsAndOldRowsStayValid(t *testing.T) {
-	f := newFixture(t)
-	created := f.upload(t, "")
-	ctx := context.Background()
-	located := store.Finding{Category: "component", Label: "with origin", Summary: "s", Confidence: "observed", CreatedAt: time.Now(), Evidence: []store.Evidence{
-		{Source: "a.b.Level#onCreate", Origin: &origin.Origin{Kind: origin.KindClass, Key: "a.b.Level"}},
-	}}
-	legacy := store.Finding{Category: "component", Label: "stored before origins", Summary: "s", Confidence: "observed", CreatedAt: time.Now(), Evidence: []store.Evidence{{Source: "a.b.Level#onPause"}}}
-	for _, item := range []store.Finding{located, legacy} {
-		if _, err := f.api.Store.AddFinding(ctx, created.JobID, item); err != nil {
-			t.Fatal(err)
-		}
-	}
-	f.finish(t, created.JobID)
-	path := "/api/jobs/" + created.JobID
-	for name, token := range map[string]string{"owner": created.OwnerToken, "anonymous": ""} {
-		resp, data := f.do(t, http.MethodGet, path, token, "", nil)
-		var view jobView
-		if err := json.Unmarshal(data, &view); err != nil || resp.StatusCode != http.StatusOK || len(view.Findings) != 2 {
-			t.Fatalf("%s: %d %s %v", name, resp.StatusCode, data, err)
-		}
-		if place := view.Findings[0].Evidence[0].Origin; place == nil || place.Kind != origin.KindClass || place.Key != "a.b.Level" {
-			t.Errorf("%s: origin missing from the view: %s", name, data)
-		}
-		if view.Findings[1].Evidence[0].Origin != nil || strings.Count(string(data), `"origin"`) != 1 {
-			t.Errorf("%s: a row stored without an origin must not gain one: %s", name, data)
-		}
-	}
-}
-
-func keyPaths(prefix string, value any, into map[string]bool) {
-	switch typed := value.(type) {
-	case map[string]any:
-		for key, inner := range typed {
-			path := prefix + "." + key
-			into[path] = true
-			keyPaths(path, inner, into)
-		}
-	case []any:
-		for _, inner := range typed {
-			keyPaths(prefix+"[]", inner, into)
-		}
-	}
-}
-
-func TestInterfaceFixtureHasTheShapeTheAPIServes(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "web", "fixtures", "jobs", "apk-level.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fixtureJob struct {
-		Report   string          `json:"report"`
-		Overview json.RawMessage `json:"overview"`
-		Findings []store.Finding `json:"findings"`
-		App      json.RawMessage `json:"app"`
-	}
-	var fixtureShape any
-	if err := errors.Join(json.Unmarshal(data, &fixtureJob), json.Unmarshal(data, &fixtureShape)); err != nil {
-		t.Fatal(err)
-	}
-
-	f := newFixture(t)
-	created := f.upload(t, "")
-	ctx := context.Background()
-	if _, err := f.api.Store.ClaimNextJob(ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range fixtureJob.Findings {
-		if _, err := f.api.Store.AddFinding(ctx, created.JobID, item); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := f.api.Store.SetOverview(ctx, created.JobID, string(fixtureJob.Overview)); err != nil {
-		t.Fatal(err)
-	}
-	app, err := appid.Accept(fixtureJob.App, created.JobID)
-	if err != nil {
-		t.Fatalf("the fixture's app must pass the same validation as one from the prepare step: %v", err)
-	}
-	if err := f.api.Store.SetJobApp(ctx, created.JobID, app, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.api.Store.FinishJob(ctx, created.JobID, store.Result{Status: store.StatusCompleted, Report: fixtureJob.Report, SpentUSD: 0.01, Steps: 3}, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	resp, served := f.do(t, http.MethodGet, "/api/jobs/"+created.JobID, created.OwnerToken, "", nil)
-	var servedShape any
-	if err := json.Unmarshal(served, &servedShape); err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("%d %s %v", resp.StatusCode, served, err)
-	}
-	want, got := map[string]bool{}, map[string]bool{}
-	keyPaths("job", fixtureShape, want)
-	keyPaths("job", servedShape, got)
-	for path := range want {
-		if !got[path] {
-			t.Errorf("the fixture has %s, the api does not serve it", path)
-		}
-	}
-	for path := range got {
-		if !want[path] {
-			t.Errorf("the api serves %s, the fixture lacks it", path)
-		}
-	}
-}
-
-func TestOwnListSaysHowEachJobEndedAndThePublicListDoesNot(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
-	failed := f.upload(t, "")
-	if _, err := f.api.Store.ClaimNextJob(ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.api.Store.FinishJob(ctx, failed.JobID, store.Result{Status: store.StatusFailed, Error: "the archive contains no program that can be analyzed"}, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	limited := f.upload(t, failed.OwnerToken)
-	if _, err := f.api.Store.ClaimNextJob(ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.api.Store.SetOverview(ctx, limited.JobID, `{"app_name":"Packed","headline":"h","limitations":[{"kind":"packed","detail":"d"}]}`); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.api.Store.FinishJob(ctx, limited.JobID, store.Result{Status: store.StatusCompleted, Report: "r"}, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-
-	_, data := f.do(t, http.MethodGet, "/api/mine", failed.OwnerToken, "", nil)
-	var mine struct {
-		Jobs []struct {
-			ID        string `json:"id"`
-			Error     string `json:"error"`
-			Limited   bool   `json:"limited"`
-			TakenDown bool   `json:"taken_down"`
-		} `json:"jobs"`
-	}
-	if err := json.Unmarshal(data, &mine); err != nil || len(mine.Jobs) != 2 {
-		t.Fatalf("%s %v", data, err)
-	}
-	byID := map[string]int{mine.Jobs[0].ID: 0, mine.Jobs[1].ID: 1}
-	if got := mine.Jobs[byID[failed.JobID]]; got.Error != "the archive contains no program that can be analyzed" || got.Limited {
-		t.Fatalf("%+v", got)
-	}
-	if got := mine.Jobs[byID[limited.JobID]]; got.Error != "" || !got.Limited || got.TakenDown {
-		t.Fatalf("%+v", got)
-	}
-
-	_, data = f.do(t, http.MethodGet, "/api/public", "", "", nil)
-	if strings.Contains(string(data), `"error"`) || strings.Contains(string(data), `"limited"`) || strings.Contains(string(data), `"taken_down"`) {
-		t.Fatalf("the public list must not say how a job ended: %s", data)
-	}
-}
-
-func TestUploadOfAFileWithAPublicMapOffersThatMap(t *testing.T) {
-	f := newFixture(t)
-	first := f.upload(t, "")
-	stranger := func() (reply, createdView) {
-		resp, data := f.post(t, "", "file", "same.apk", apk(t))
-		var view createdView
-		if err := json.Unmarshal(data, &view); err != nil {
-			t.Fatalf("%s", data)
-		}
-		return resp, view
-	}
-	resp, pending := stranger()
-	if resp.StatusCode != http.StatusCreated || pending.Reused || pending.Public || pending.JobID == first.JobID {
-		t.Fatalf("an unfinished job for the same file must stay invisible to others: %d %+v", resp.StatusCode, pending)
-	}
-	ctx := context.Background()
-	f.finish(t, first.JobID)
-	resp, offered := stranger()
-	if resp.StatusCode != http.StatusOK || !offered.Reused || !offered.Public || offered.JobID != first.JobID {
-		t.Fatalf("%d %+v", resp.StatusCode, offered)
-	}
-	again, data := f.postTo(t, "/api/uploads?rerun=1", "", "file", "same.apk", apk(t))
-	var fresh createdView
-	if err := json.Unmarshal(data, &fresh); err != nil || again.StatusCode != http.StatusCreated || fresh.Reused || fresh.JobID == first.JobID {
-		t.Fatalf("asking to analyse again starts a new job: %d %s", again.StatusCode, data)
-	}
-	if _, err := f.api.Store.Takedown(ctx, first.JobID, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if resp, hidden := stranger(); resp.StatusCode == http.StatusOK && hidden.Public {
-		t.Fatalf("a map that was taken down is never offered: %+v", hidden)
-	}
-}
-
-func TestKeyCanBeAddedOnlyToOnesOwnQueuedPlatformJob(t *testing.T) {
-	f := newFixture(t)
-	created := f.upload(t, "")
-	path := "/api/jobs/" + created.JobID + "/key"
-	if resp, _ := f.do(t, http.MethodPost, path, created.OwnerToken, "", nil); resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("without a key: %d", resp.StatusCode)
-	}
-	f.headers = map[string]string{modelKeyHeader: "short"}
-	if resp, _ := f.do(t, http.MethodPost, path, created.OwnerToken, "", nil); resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("a malformed key: %d", resp.StatusCode)
-	}
-	f.headers = map[string]string{modelKeyHeader: userKey}
-	stranger := strings.Repeat("ab", ownerTokenBytes)
-	for name, token := range map[string]string{"anonymous": "", "stranger": stranger} {
-		if resp, _ := f.do(t, http.MethodPost, path, token, "", nil); resp.StatusCode != http.StatusNotFound {
-			t.Fatalf("%s: %d", name, resp.StatusCode)
-		}
-	}
-	resp, data := f.do(t, http.MethodPost, path, created.OwnerToken, "", nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(data), `"key_source":"user"`) {
-		t.Fatalf("%d %s", resp.StatusCode, data)
-	}
-	if strings.Contains(string(data), userKey) || strings.Contains(f.logs.String(), userKey) {
-		t.Fatal("user key echoed or logged")
-	}
-	_, view := f.do(t, http.MethodGet, "/api/jobs/"+created.JobID, created.OwnerToken, "", nil)
-	if !strings.Contains(string(view), `"key_source":"user"`) || strings.Contains(string(view), userKey) {
-		t.Fatalf("%s", view)
-	}
-	if again, _ := f.do(t, http.MethodPost, path, created.OwnerToken, "", nil); again.StatusCode != http.StatusConflict {
-		t.Fatalf("a job that already has a key: %d", again.StatusCode)
-	}
-	sealed, err := f.api.Store.TakeJobKey(context.Background(), created.JobID)
-	if err != nil || bytes.Contains(sealed, []byte(userKey)) {
-		t.Fatalf("stored key is not sealed: %v", err)
-	}
-	if opened, err := f.api.Sealer.Open(sealed, created.JobID); err != nil || opened != userKey {
-		t.Fatalf("%q %v", opened, err)
-	}
-	f.headers = nil
-	running := f.upload(t, "")
-	if _, err := f.api.Store.ClaimNextJob(context.Background(), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	f.headers = map[string]string{modelKeyHeader: userKey}
-	claimed := created.JobID
-	if job, err := f.api.Store.GetJob(context.Background(), running.JobID); err == nil && job.Status == store.StatusRunning {
-		claimed = running.JobID
-	}
-	token := created.OwnerToken
-	if claimed == running.JobID {
-		token = running.OwnerToken
-	}
-	if late, _ := f.do(t, http.MethodPost, "/api/jobs/"+claimed+"/key", token, "", nil); late.StatusCode != http.StatusConflict {
-		t.Fatalf("a job that has already started: %d", late.StatusCode)
-	}
-}
-
-func TestEndpointsReachOwnerAndPublicViewsWithPrivateAddressesKept(t *testing.T) {
-	f := newFixture(t)
-	created := f.upload(t, "")
-	ctx := context.Background()
-	called := store.Finding{Category: "network", Label: "上传接口", Summary: "POST https://api.vendor.com:8443/upload", Confidence: "observed", CreatedAt: time.Now(),
-		Evidence: []store.Evidence{{Source: "a.b.Client#send", Detail: "fallback http://10.20.30.40:8080/debug"}}}
-	mentioned := store.Finding{Category: "network", Label: "字符串", Summary: "也出现了 api.vendor.com 与 cdn.vendor.com", Confidence: "inferred", CreatedAt: time.Now(),
-		Evidence: []store.Evidence{{Source: "search_strings ://"}}}
-	for _, item := range []store.Finding{called, mentioned} {
-		if _, err := f.api.Store.AddFinding(ctx, created.JobID, item); err != nil {
-			t.Fatal(err)
-		}
-	}
-	f.finish(t, created.JobID)
-	path := "/api/jobs/" + created.JobID
-	for name, token := range map[string]string{"owner": created.OwnerToken, "anonymous": ""} {
-		resp, data := f.do(t, http.MethodGet, path, token, "", nil)
-		var view jobView
-		if err := json.Unmarshal(data, &view); err != nil || resp.StatusCode != http.StatusOK {
-			t.Fatalf("%s: %d %s %v", name, resp.StatusCode, data, err)
-		}
-		hosts := map[string]endpoint.Endpoint{}
-		for _, item := range view.Endpoints {
-			hosts[item.Host] = item
-		}
-		if api := hosts["api.vendor.com"]; api.Confidence != "observed" || len(api.Findings) != 2 || len(api.Ports) != 1 || api.Ports[0] != 8443 {
-			t.Errorf("%s: api.vendor.com %+v", name, api)
-		}
-		if private := hosts["10.20.30.40"]; !private.Private || private.Kind != endpoint.KindIP {
-			t.Errorf("%s: a private address must be listed as it is: %+v in %s", name, private, data)
-		}
-		if cdn := hosts["cdn.vendor.com"]; cdn.Confidence != "inferred" {
-			t.Errorf("%s: cdn.vendor.com %+v", name, cdn)
-		}
-		if len(view.Endpoints) != 3 {
-			t.Errorf("%s: %+v", name, view.Endpoints)
-		}
-	}
-}
-
-func TestExportedFixturesListTheEndpointsTheRulesGive(t *testing.T) {
-	paths, err := filepath.Glob(filepath.Join("..", "..", "..", "web", "fixtures", "jobs", "*.json"))
-	if err != nil || len(paths) == 0 {
-		t.Fatalf("no fixtures: %v", err)
-	}
-	for _, path := range paths {
-		if strings.HasPrefix(filepath.Base(path), "synth-") {
-			continue
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var job struct {
-			Findings  []store.Finding      `json:"findings"`
-			Endpoints *[]endpoint.Endpoint `json:"endpoints"`
-		}
-		if err := json.Unmarshal(data, &job); err != nil {
-			t.Fatal(err)
-		}
-		want, _ := json.Marshal(EndpointsOf(job.Findings))
-		got, _ := json.Marshal(job.Endpoints)
-		if job.Endpoints == nil || string(got) != string(want) {
-			t.Errorf("%s: the fixture lists %s, the rules give %s; run go run ./cmd/fixtureorigins ../web/fixtures/jobs", filepath.Base(path), got, want)
-		}
 	}
 }

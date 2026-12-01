@@ -110,7 +110,7 @@ func TestOtherDestinationsAreRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	denied := []string{other, "example.com:443", net.JoinHostPort(host, "1"), net.JoinHostPort("localhost", port), "zenmux.ai.evil.example:443"}
+	denied := []string{other, "example.com:443", net.JoinHostPort(host, "1"), net.JoinHostPort("localhost", port), "deepseek.ai.evil.example:443"}
 	for _, target := range denied {
 		if _, _, status := connect(t, proxyAddr, target); status != http.StatusForbidden {
 			t.Errorf("%s: status %d", target, status)
@@ -119,11 +119,11 @@ func TestOtherDestinationsAreRefused(t *testing.T) {
 }
 
 func TestHostMatchingIgnoresCase(t *testing.T) {
-	proxy, err := NewProxy([]string{"ZenMux.AI:443"}, false, log.New(io.Discard, "", 0))
+	proxy, err := NewProxy([]string{"API.DeepSeek.COM:443"}, false, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !proxy.permitted("zenmux.ai:443") || proxy.permitted("zenmux.ai:80") || proxy.permitted("zenmux.ai") {
+	if !proxy.permitted("api.deepseek.com:443") || proxy.permitted("deepseek.ai:80") || proxy.permitted("deepseek.ai") {
 		t.Fatal("host matching is wrong")
 	}
 }
@@ -160,7 +160,7 @@ func TestPlainRequestsAreRejected(t *testing.T) {
 }
 
 func TestAllowlistValidation(t *testing.T) {
-	for _, targets := range [][]string{nil, {"zenmux.ai"}, {":443"}, {"zenmux.ai:"}} {
+	for _, targets := range [][]string{nil, {"deepseek.ai"}, {":443"}, {"deepseek.ai:"}} {
 		if _, err := NewProxy(targets, false, log.New(io.Discard, "", 0)); err == nil {
 			t.Errorf("accepted %v", targets)
 		}

@@ -1,306 +1,46 @@
 "use client";
-
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from "react";
-import { defaultMaxUploadBytes, earlierText, fetchIntake, isFormatRefusal, linkErrorText, linkProblem, submitFile, submitLink, uploadErrorText, type Intake } from "@/lib/api";
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from "react";
+import { defaultMaxUploadBytes, fetchIntake, submitFile, uploadErrorText, type Intake } from "@/lib/api";
 import { acceptedText, formatBytes } from "@/lib/format";
-import { linkView } from "@/lib/link-view";
-import { publicQueueText } from "@/lib/queue-view";
-import { addSample, uploadView, type RateSample, type UploadView } from "@/lib/upload-rate";
-import styles from "@/app/home.module.css";
-import { Consent } from "./Consent";
-import { KeySignup } from "./KeySignup";
-import { siteStyles } from "./Site";
-import { FetchMeter } from "./FetchMeter";
-import { UploadMeter } from "./UploadMeter";
-
-type Mode = "platform" | "own";
-
-const needsAgreement = "请先勾选同意使用条款与隐私说明，再开始分析。";
-
-const intakeRefreshMs = 30_000;
-const progressPaintMs = 250;
+import styles from "@/app/local.module.css";
 
 export function Uploader() {
   const router = useRouter();
   const input = useRef<HTMLInputElement>(null);
-  const keyId = useId();
-  const linkId = useId();
-  const [agreed, setAgreed] = useState(false);
-  const [nudge, setNudge] = useState(0);
-  const [link, setLink] = useState("");
-  const [fetching, setFetching] = useState(false);
-  const [mode, setMode] = useState<Mode>("platform");
-  const [modelKey, setModelKey] = useState("");
-  const [over, setOver] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<UploadView | undefined>(undefined);
-  const [sending, setSending] = useState<{ name: string; host: string; file: File | undefined } | undefined>(undefined);
-  const samples = useRef<RateSample[]>([]);
-  const paintedAt = useRef(0);
-  const [error, setError] = useState("");
-  const [refused, setRefused] = useState(false);
-  const [earlier, setEarlier] = useState<{ jobId: string; shared: boolean; again: () => void } | undefined>(undefined);
   const [intake, setIntake] = useState<Intake>();
-  const maxBytes = intake?.maxUploadBytes ?? defaultMaxUploadBytes;
-
+  const [busy, setBusy] = useState(false);
+  const [over, setOver] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [error, setError] = useState("");
   useEffect(() => {
     let cancelled = false;
-    const refresh = () => {
-      fetchIntake()
-        .then((value) => {
-          if (!cancelled) setIntake(value);
-        })
-        .catch(() => {
-          if (!cancelled) setIntake(undefined);
-        });
-    };
-    refresh();
-    const timer = window.setInterval(refresh, intakeRefreshMs);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
+    fetchIntake().then((value) => { if (!cancelled) setIntake(value); }).catch(() => {});
+    return () => { cancelled = true; };
   }, []);
-
-  function track(sentBytes: number, totalBytes: number) {
-    const now = performance.now();
-    samples.current = addSample(samples.current, { at: now, bytes: sentBytes });
-    if (sentBytes < totalBytes && now - paintedAt.current < progressPaintMs) return;
-    paintedAt.current = now;
-    setProgress(uploadView(samples.current, totalBytes));
-  }
-
-  function resetProgress() {
-    samples.current = [];
-    paintedAt.current = 0;
-    setProgress(undefined);
-  }
-
-  async function start(file: File, rerun = false) {
+  async function start(file: File) {
     if (busy) return;
-    setEarlier(undefined);
-    if (file.size > maxBytes) {
-      setError(`文件过大，上限为 ${formatBytes(maxBytes)}。`);
-      return;
-    }
-    if (!agreed) {
-      askAgreement();
-      return;
-    }
-    if (mode === "own" && modelKey.trim().length < 16) {
-      setError("请先填写 ZenMux 密钥，再选择文件。");
-      return;
-    }
-    resetProgress();
-    setSending({ name: file.name, host: "", file });
-    setBusy(true);
-    setError("");
-    setRefused(false);
+    const maxBytes = intake?.maxUploadBytes ?? defaultMaxUploadBytes;
+    if (file.size > maxBytes) { setError("文件过大，上限为 " + formatBytes(maxBytes) + "。"); return; }
+    setBusy(true); setError(""); setProgress(0);
     try {
-      const result = await submitFile(file, mode === "own" ? modelKey.trim() : "", {
-        rerun,
-        onProgress: track,
-      });
-      if (result.reused) {
-        setEarlier({ jobId: result.jobId, shared: result.shared, again: () => void start(file, true) });
-        setBusy(false);
-        resetProgress();
-        return;
-      }
-      router.push(`/jobs/${result.jobId}`);
-    } catch (failure) {
-      setError(uploadErrorText(failure));
-      setRefused(isFormatRefusal(failure));
-      setBusy(false);
-      resetProgress();
-    }
+      const result = await submitFile(file, { onProgress: (sent, total) => setProgress(total > 0 ? Math.round(sent / total * 100) : 0) });
+      router.push("/jobs/" + result.jobId);
+    } catch (failure) { setError(uploadErrorText(failure)); setBusy(false); }
   }
-
-  async function startLink(rerun = false) {
-    if (busy) return;
-    setEarlier(undefined);
-    const problem = linkProblem(link);
-    if (problem) {
-      setError(problem);
-      return;
-    }
-    if (!agreed) {
-      askAgreement();
-      return;
-    }
-    if (mode === "own" && modelKey.trim().length < 16) {
-      setError("请先填写 ZenMux 密钥，再拉取文件。");
-      return;
-    }
-    setSending({ ...linkView(link), file: undefined });
-    setBusy(true);
-    setFetching(true);
-    setError("");
-    setRefused(false);
-    try {
-      const result = await submitLink(link, mode === "own" ? modelKey.trim() : "", rerun);
-      if (result.reused) {
-        setEarlier({ jobId: result.jobId, shared: result.shared, again: () => void startLink(true) });
-        setBusy(false);
-        setFetching(false);
-        return;
-      }
-      router.push(`/jobs/${result.jobId}`);
-    } catch (failure) {
-      setError(linkErrorText(failure));
-      setRefused(isFormatRefusal(failure));
-      setBusy(false);
-      setFetching(false);
-    }
-  }
-
-  function askAgreement() {
-    setError(needsAgreement);
-    setNudge((count) => count + 1);
-  }
-
-  function onLink(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    void startLink();
-  }
-
-  function onDrop(event: DragEvent<HTMLDivElement>) {
-    event.preventDefault();
-    setOver(false);
-    const file = event.dataTransfer.files[0];
+  function pick(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]; event.target.value = "";
     if (file) void start(file);
   }
-
-  function onPick(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (file) void start(file);
+  function drop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault(); setOver(false);
+    const file = event.dataTransfer.files[0]; if (file) void start(file);
   }
-
-  return (
-    <>
-      <div className={styles.keyRow}>
-        <div role="group" aria-label="用谁的额度" className={styles.modes}>
-          <button type="button" className={styles.mode} aria-pressed={mode === "platform"} onClick={() => setMode("platform")}>
-            平台额度
-          </button>
-          <button type="button" className={styles.mode} aria-pressed={mode === "own"} onClick={() => setMode("own")}>
-            我的密钥
-          </button>
-        </div>
-      </div>
-
-      {mode === "own" ? (
-        <div className={styles.keyField}>
-          <label htmlFor={keyId}>ZenMux 密钥</label>
-          <input id={keyId} type="password" autoComplete="off" spellCheck={false} value={modelKey} onChange={(event) => setModelKey(event.target.value)} placeholder="sk-…" />
-          <KeySignup />
-        </div>
-      ) : null}
-
-      <Consent
-        agreed={agreed}
-        disabled={busy}
-        nudge={nudge}
-        onChange={(value) => {
-          setAgreed(value);
-          if (value && error === needsAgreement) setError("");
-        }}
-      />
-
-      <div
-        className={`${styles.drop} ${over ? styles.dropOver : ""} ${busy ? styles.dropBusy : ""} ${agreed || busy ? "" : styles.dropLocked}`}
-        aria-busy={busy}
-        onDragOver={(event) => {
-          event.preventDefault();
-          setOver(true);
-        }}
-        onDragLeave={() => setOver(false)}
-        onDrop={onDrop}
-      >
-        {busy && sending ? (
-          fetching || !sending.file ? (
-            <FetchMeter name={sending.name} host={sending.host} />
-          ) : (
-            <UploadMeter name={sending.name} file={sending.file} progress={progress} />
-          )
-        ) : (
-          <>
-            <svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 16V4" />
-              <path d="M7 9l5-5 5 5" />
-              <path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" />
-            </svg>
-            <span className={styles.dropText}>
-              <span className={styles.dropTitle}>拖放应用安装包到此处</span>
-              <span className={styles.dropHint}>
-                {intake ? acceptedText(intake.accepted, intake.maxUploadBytes) : "正在加载支持格式…"} ·{" "}
-                <Link className={styles.tapLink} href="/formats">
-                  支持的格式
-                </Link>
-              </span>
-            </span>
-          </>
-        )}
-        <input ref={input} className={styles.hiddenInput} type="file" onChange={onPick} tabIndex={-1} aria-hidden="true" />
-        {busy ? null : (
-          <button type="button" className={styles.pick} onClick={() => (agreed ? input.current?.click() : askAgreement())}>
-            选择文件
-          </button>
-        )}
-      </div>
-
-      {intake?.links ? (
-        <form className={styles.linkRow} onSubmit={onLink}>
-          <label htmlFor={linkId}>或粘贴文件的 https 下载链接，由服务端拉取</label>
-          <span className={styles.linkField}>
-            <input
-              id={linkId}
-              type="url"
-              inputMode="url"
-              autoComplete="off"
-              spellCheck={false}
-              value={link}
-              onChange={(event) => setLink(event.target.value)}
-              placeholder="https://example.com/app.apk"
-            />
-            <button type="submit" className={siteStyles.buttonDark} disabled={busy || link.trim() === ""}>
-              拉取并分析
-            </button>
-          </span>
-        </form>
-      ) : null}
-
-      <span className={styles.keyNote}>{mode === "own" ? `不消耗平台额度；密钥仅用于本次分析，用完即焚。${publicQueueText(intake, true)}` : `免费使用，按序排队。${publicQueueText(intake, false)}`}</span>
-
-      {error ? (
-        <p className={styles.error} role="alert">
-          {error}
-          {refused ? (
-            <>
-              {" "}
-              <Link className={styles.tapLink} href="/formats">
-                查看支持的格式
-              </Link>
-            </>
-          ) : null}
-        </p>
-      ) : null}
-      {earlier ? (
-        <div className={styles.earlier} role="status">
-          <span>{earlierText(earlier.shared).notice}</span>
-          <span className={styles.earlierActions}>
-            <Link className={siteStyles.buttonDark} href={`/jobs/${earlier.jobId}`}>
-              {earlierText(earlier.shared).open}
-            </Link>
-            <button type="button" className={styles.earlierAgain} onClick={earlier.again}>
-              {earlierText(earlier.shared).again}
-            </button>
-          </span>
-        </div>
-      ) : null}
-    </>
-  );
+  return <><div className={styles.drop + (over ? " " + styles.dropOver : "")} onDragOver={(event) => { event.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={drop} aria-busy={busy}>
+    <strong>{busy ? "正在上传 " + progress + "%" : "将程序或安装包拖到这里"}</strong>
+    <span className={styles.note}>{intake ? acceptedText(intake.accepted, intake.maxUploadBytes) : "支持 APK、EXE、DLL、ELF、安装包与压缩包"}</span>
+    <input ref={input} type="file" onChange={pick} hidden />
+    <button type="button" className={styles.button} disabled={busy} onClick={() => input.current?.click()}>{busy ? "上传中…" : "选择文件"}</button>
+    {busy ? <progress className={styles.progress} max={100} value={progress} aria-label="上传进度" /> : null}
+  </div>{error ? <p className={styles.error} role="alert">{error}</p> : null}</>;
 }

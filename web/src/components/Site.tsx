@@ -23,9 +23,9 @@ export function Header({ children }: { children?: ReactNode }) {
 }
 
 const navItems = [
-  { key: "maps", href: "/maps", label: "公开地图" },
-  { key: "how", href: "/#how", label: "怎么运作" },
-  { key: "mine", href: "/mine", label: "我的地图" },
+  { key: "upload", href: "/", label: "上传应用" },
+  { key: "mine", href: "/mine", label: "分析记录" },
+  { key: "formats", href: "/formats", label: "支持格式" },
 ] as const;
 
 export type NavKey = (typeof navItems)[number]["key"];
@@ -50,5 +50,5 @@ export function Footer({ width, children }: { width: number; children: ReactNode
   );
 }
 
-export { WorkspaceMenu } from "./WorkspaceMenu";
+
 export { styles as siteStyles };

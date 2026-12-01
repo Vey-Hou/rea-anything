@@ -1,6 +1,0 @@
-{
-  "runtimes": {"runsc": {"path": "/usr/bin/runsc", "runtimeArgs": ["--platform=systrap", "--network=sandbox"]}},
-  "log-driver": "local",
-  "log-opts": {"max-size": "20m", "max-file": "5"},
-  "live-restore": true
-}

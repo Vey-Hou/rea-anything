@@ -1,8 +1,0 @@
-blank_issues_enabled: false
-contact_links:
-  - name: 私密报告：泄露的密钥、个人信息或安全漏洞 / Private report
-    url: https://github.com/wquguru/rea-anything/security/advisories/new
-    about: 需要贴出敏感内容才能说清楚的举报，以及平台自身的安全漏洞，请走这里，只有维护者能看到。不要开公开 issue。
-  - name: 举报公开报告 / Report a published analysis
-    url: https://rea.wqu.guru/terms#report
-    about: 举报、下架申请与申诉请发邮件到 hello@wqu.guru，附上报告链接。不在 GitHub 上受理，请不要开公开 issue。

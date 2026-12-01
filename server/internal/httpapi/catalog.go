@@ -3,12 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
-	"regexp"
-	"strconv"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"rea-anything/server/internal/estimate"
 	"rea-anything/server/internal/filekind"
@@ -16,11 +11,7 @@ import (
 	"rea-anything/server/internal/store"
 )
 
-const (
-	defaultListLimit = 24
-	maxListLimit     = 60
-	maxRequestBody   = 8 << 10
-)
+const maxRequestBody = 8 << 10
 
 type listingView struct {
 	ID         string     `json:"id"`
@@ -41,20 +32,11 @@ type listingView struct {
 	Version    string     `json:"version,omitempty"`
 }
 
-type facetsView struct {
-	Total int            `json:"total"`
-	Kinds map[string]int `json:"kinds"`
-	Has   map[string]int `json:"has"`
-}
-
-const invalidSearch = "the search is not valid: q and origin are at most 64 characters, kind lists known file kinds, has lists known conditions, after is a cursor from an earlier page"
-
 type listView struct {
 	Jobs []listingView `json:"jobs"`
-	Next string        `json:"next,omitempty"`
 }
 
-func toListing(item store.Listing, mine bool) listingView {
+func toListing(item store.Listing) listingView {
 	var overview struct {
 		AppName     string            `json:"app_name"`
 		Headline    string            `json:"headline"`
@@ -64,6 +46,9 @@ func toListing(item store.Listing, mine bool) listingView {
 		if err := json.Unmarshal([]byte(item.Job.Overview), &overview); err != nil {
 			overview.AppName, overview.Headline, overview.Limitations = "", "", nil
 		}
+	}
+	if overview.AppName == "" {
+		overview.AppName = item.Filename
 	}
 	categories := item.Categories
 	if categories == nil {
@@ -75,18 +60,8 @@ func toListing(item store.Listing, mine bool) listingView {
 		Categories: categories, CreatedAt: item.Job.CreatedAt, FinishedAt: item.Job.FinishedAt,
 		Origins: item.Origins, Inferred: item.Inferred, AppID: item.AppID, Version: item.Version,
 	}
-	if mine {
-		view.Error, view.TakenDown, view.Limited = item.Job.Error, item.Job.TakenDown, len(overview.Limitations) > 0
-	}
+	view.Error, view.TakenDown, view.Limited = item.Job.Error, item.Job.TakenDown, len(overview.Limitations) > 0
 	return view
-}
-
-func listLimit(r *http.Request) int {
-	limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
-	if err != nil || limit <= 0 {
-		return defaultListLimit
-	}
-	return min(limit, maxListLimit)
 }
 
 func (a *API) respondList(w http.ResponseWriter, items []store.Listing, err error) {
@@ -97,101 +72,10 @@ func (a *API) respondList(w http.ResponseWriter, items []store.Listing, err erro
 	}
 	views := make([]listingView, 0, len(items))
 	for _, item := range items {
-		views = append(views, toListing(item, true))
+		views = append(views, toListing(item))
 	}
 	a.respond(w, http.StatusOK, listView{Jobs: views})
 }
-
-const (
-	maxQueryRunes = 64
-	maxKindFilter = 16
-	cursorParts   = 2
-)
-
-func publicFilter(r *http.Request) (store.PublicFilter, bool) {
-	values := r.URL.Query()
-	filter := store.PublicFilter{Query: strings.TrimSpace(values.Get("q")), Origin: strings.TrimSpace(values.Get("origin"))}
-	for _, text := range []string{filter.Query, filter.Origin} {
-		if utf8.RuneCountInString(text) > maxQueryRunes || strings.ContainsFunc(text, unicode.IsControl) {
-			return store.PublicFilter{}, false
-		}
-	}
-	if has := values.Get("has"); has != "" {
-		filter.Has = strings.Split(has, ",")
-		if len(filter.Has) > len(store.HasNames) {
-			return store.PublicFilter{}, false
-		}
-		for _, name := range filter.Has {
-			if !store.KnownHas(name) {
-				return store.PublicFilter{}, false
-			}
-		}
-	}
-	if kinds := values.Get("kind"); kinds != "" {
-		filter.Kinds = strings.Split(kinds, ",")
-		if len(filter.Kinds) > maxKindFilter {
-			return store.PublicFilter{}, false
-		}
-		for _, kind := range filter.Kinds {
-			if !filekind.Known(kind) {
-				return store.PublicFilter{}, false
-			}
-		}
-	}
-	if cursor := values.Get("after"); cursor != "" {
-		parts := strings.SplitN(cursor, ".", cursorParts)
-		finished, err := strconv.ParseInt(parts[0], 10, 64)
-		if err != nil || finished <= 0 || len(parts) != cursorParts || !jobIDPattern.MatchString(parts[1]) {
-			return store.PublicFilter{}, false
-		}
-		filter.BeforeFinished, filter.AfterID = time.UnixMilli(finished).UTC(), parts[1]
-	}
-	return filter, true
-}
-
-func (a *API) listPublic(w http.ResponseWriter, r *http.Request) {
-	filter, ok := publicFilter(r)
-	if !ok {
-		a.fail(w, http.StatusBadRequest, invalidSearch)
-		return
-	}
-	limit := listLimit(r)
-	items, err := a.Store.ListPublic(r.Context(), filter, limit+1)
-	if err != nil {
-		a.respondList(w, nil, err)
-		return
-	}
-	next := ""
-	if len(items) > limit {
-		items = items[:limit]
-		last := items[len(items)-1].Job
-		if last.FinishedAt != nil {
-			next = strconv.FormatInt(last.FinishedAt.UnixMilli(), 10) + "." + last.ID
-		}
-	}
-	views := make([]listingView, 0, len(items))
-	for _, item := range items {
-		views = append(views, toListing(item, false))
-	}
-	a.respond(w, http.StatusOK, listView{Jobs: views, Next: next})
-}
-
-func (a *API) publicFacets(w http.ResponseWriter, r *http.Request) {
-	filter, ok := publicFilter(r)
-	if !ok {
-		a.fail(w, http.StatusBadRequest, invalidSearch)
-		return
-	}
-	facets, err := a.Store.PublicFacets(r.Context(), filter)
-	if err != nil {
-		a.Log.Printf("public facets: %v", err)
-		a.fail(w, http.StatusInternalServerError, "jobs could not be counted")
-		return
-	}
-	a.respond(w, http.StatusOK, facetsView{Total: facets.Total, Kinds: facets.Kinds, Has: facets.Has})
-}
-
-var jobIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func (a *API) listMine(w http.ResponseWriter, r *http.Request) {
 	owner, known := knownOwner(r)
@@ -199,7 +83,7 @@ func (a *API) listMine(w http.ResponseWriter, r *http.Request) {
 		a.respond(w, http.StatusOK, listView{Jobs: []listingView{}})
 		return
 	}
-	items, err := a.Store.ListByOwner(r.Context(), owner, listLimit(r))
+	items, err := a.Store.ListByOwner(r.Context(), owner)
 	a.respondList(w, items, err)
 }
 
@@ -241,7 +125,7 @@ func (a *API) queueDepth(w http.ResponseWriter, r *http.Request) {
 		OwnKeyWaitSeconds: estimate.ForLane(waiting, true, a.WorkerLanes, lookup).Wait,
 		Accepted:          a.Uploads.Accept.Names(),
 		MaxUploadBytes:    a.Uploads.MaxBytes,
-		Links:             a.Links != nil,
+		Links:             false,
 	})
 }
 

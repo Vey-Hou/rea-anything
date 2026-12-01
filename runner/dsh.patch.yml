@@ -1,14 +1,14 @@
 - id: llm-pi-ai
   config:
     providers:
-      zenmux:
-        displayName: ZenMux
-        apiKeyEnv: ZENMUX_API_KEY
+      deepseek:
+        displayName: DeepSeek
+        apiKeyEnv: DEEPSEEK_API_KEY
         api: openai-completions
-        baseURL: https://zenmux.ai/api/v1
+        baseURL: https://api.deepseek.com/v1
         models:
-          - id: deepseek/deepseek-v4.1-flash
-            name: DeepSeek V4.1 Flash (ZenMux)
+          - id: deepseek-flash
+            name: DeepSeek Flash
             contextWindow: 1000000
             maxTokens: 384000
             input: [text, image]
@@ -17,8 +17,8 @@
               high: high
 - id: agent-default-model
   config:
-    provider: zenmux
-    model: deepseek/deepseek-v4.1-flash
+    provider: deepseek
+    model: deepseek-flash
     reasoningEffort: high
 - insert:
     - id: mcp-findings

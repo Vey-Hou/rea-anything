@@ -28,13 +28,6 @@ func viewOf(state upload.Progress) sessionView {
 }
 
 func (a *API) beginUpload(w http.ResponseWriter, r *http.Request) {
-	if !a.agreedToPublish(w, r) {
-		return
-	}
-	userKey, ok := a.userKey(w, r)
-	if !ok {
-		return
-	}
 	var body struct {
 		Filename string `json:"filename"`
 		Size     int64  `json:"size"`
@@ -46,7 +39,7 @@ func (a *API) beginUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner, known := knownOwner(r)
-	request := queue.Request{Owner: owner, ClientIP: a.clientIP(r), PlatformKey: userKey == ""}
+	request := queue.Request{Owner: owner, ClientIP: a.clientIP(r), PlatformKey: true}
 	pass, admitted := a.admit(w, r, request)
 	if !admitted {
 		return
@@ -117,10 +110,6 @@ func (a *API) appendUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) finishUpload(w http.ResponseWriter, r *http.Request) {
-	userKey, ok := a.userKey(w, r)
-	if !ok {
-		return
-	}
 	owner, _ := knownOwner(r)
 	state, err := a.Uploads.Progress(r.Context(), r.PathValue("id"), owner)
 	if err != nil {
@@ -131,26 +120,16 @@ func (a *API) finishUpload(w http.ResponseWriter, r *http.Request) {
 		a.uploadFailure(w, upload.ErrIncomplete)
 		return
 	}
-	if userKey == "" {
-		pass, err := a.Limiter.AdmitActive(r.Context(), owner)
-		if err != nil {
-			a.refuse(w, err)
-			return
-		}
-		defer pass.Release()
+	pass, err := a.Limiter.AdmitActive(r.Context(), owner)
+	if err != nil {
+		a.refuse(w, err)
+		return
 	}
-	saved, session, err := a.Uploads.Finish(r.Context(), state.ID, owner)
+	defer pass.Release()
+	saved, _, err := a.Uploads.Finish(r.Context(), state.ID, owner)
 	if err != nil {
 		a.uploadFailure(w, err)
 		return
 	}
-	if session.PlatformKey != (userKey == "") {
-		a.Log.Printf("upload %s finished with a different key choice than it began with", saved.ID)
-		if err := a.Uploads.Discard(r.Context(), saved); err != nil {
-			a.Log.Printf("discard upload: %v", err)
-		}
-		a.fail(w, http.StatusBadRequest, "finish the upload with the same key choice it was started with")
-		return
-	}
-	a.enqueue(w, r, saved, owner, userKey, "", nil)
+	a.enqueue(w, r, saved, owner, "", nil)
 }

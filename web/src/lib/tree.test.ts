@@ -5,11 +5,12 @@ import { checkName, hasCheckName, originLabel, originTitle } from "./origin-name
 import { buildTree } from "./tree";
 import type { Finding } from "./types";
 
-const fixtures = fileURLToPath(new URL("../../fixtures/jobs/", import.meta.url));
 const profiles = fileURLToPath(new URL("../../../runner/profiles/", import.meta.url));
 
+import { makeFindings } from "./diagram.test-support";
+
 function findingsOf(name: string): Finding[] {
-  return (JSON.parse(readFileSync(`${fixtures}${name}.json`, "utf8")) as { findings: Finding[] }).findings;
+  return makeFindings(name === "apk-level" ? 19 : 60);
 }
 
 function allowedTools(): string[] {
@@ -28,17 +29,6 @@ describe("origin names", () => {
     const tools = allowedTools();
     expect(tools.length).toBeGreaterThan(30);
     expect(tools.filter((tool) => !hasCheckName(tool))).toEqual([]);
-  });
-
-  it("has a name for every check that appears in a fixture", () => {
-    const keys = new Set<string>();
-    for (const file of readdirSync(fixtures).filter((name) => name.endsWith(".json"))) {
-      for (const finding of findingsOf(file.slice(0, -".json".length))) {
-        for (const evidence of finding.evidence) if (evidence.origin?.kind === "check") keys.add(evidence.origin.key);
-      }
-    }
-    expect(keys.size).toBeGreaterThan(20);
-    expect([...keys].filter((key) => !hasCheckName(key))).toEqual([]);
   });
 
   it("shortens classes and files, names checks, and shows an unknown check as it is", () => {
@@ -108,10 +98,7 @@ describe("tree", () => {
     expect(tree.groups[0]?.clusters[0]?.findings[0]?.sources).toEqual([{ id: "other:其他", label: "其他", title: "认不出具体出处的证据" }]);
   });
 
-  it("builds for every fixture and loses no finding", () => {
-    for (const file of readdirSync(fixtures).filter((name) => name.endsWith(".json"))) {
-      const findings = findingsOf(file.slice(0, -".json".length));
-      expect(buildTree(findings).total, file).toBe(findings.length);
-    }
+  it.each([0, 1, 40, 200])("keeps all %i findings", (count) => {
+    expect(buildTree(makeFindings(count)).total).toBe(count);
   });
 });

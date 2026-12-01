@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -97,58 +96,6 @@ func TestWorkerFailsStaleJobsOnStart(t *testing.T) {
 	}
 }
 
-func TestTakedownCommand(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "app.db")
-	ctx := context.Background()
-	db, err := store.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	if err := db.CreateUpload(ctx, store.Upload{ID: "u", Owner: "o", SHA256: "s", Filename: "f", Kind: "apk", Size: 1, Path: "p", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.CreateJob(ctx, store.Job{ID: "j", UploadID: "u", Owner: "o", CreatedAt: now}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	var stderr bytes.Buffer
-	if err := dispatch(ctx, []string{"takedown", "-db", path}, &stderr); err == nil {
-		t.Error("takedown without a job id accepted")
-	}
-	if err := dispatch(ctx, []string{"takedown", "-db", path, "-job", "missing"}, &stderr); err == nil {
-		t.Error("takedown of an unknown job reported success")
-	}
-	if err := dispatch(ctx, []string{"takedown", "-db", path, "-job", "j"}, &stderr); err != nil {
-		t.Fatal(err)
-	}
-	if err := dispatch(ctx, []string{"restore", "-db", path, "-job", "j"}, &stderr); err != nil {
-		t.Fatal(err)
-	}
-	if err := dispatch(ctx, []string{"restore", "-db", path, "-job", "j"}, &stderr); err == nil {
-		t.Error("restore of a job that is not taken down reported success")
-	}
-	if err := dispatch(ctx, []string{"takedown", "-db", path, "-job", "j"}, &stderr); err != nil {
-		t.Fatal(err)
-	}
-	if err := dispatch(ctx, []string{"reports", "-db", path}, &stderr); err == nil {
-		t.Error("the removed reports command still runs")
-	}
-	db, err = store.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	job, err := db.GetJob(ctx, "j")
-	if err != nil || !job.TakenDown {
-		t.Fatalf("%+v %v", job, err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestAPIRefusesToAcceptKindsWithoutAProfile(t *testing.T) {
 	var stderr bytes.Buffer
 	path := filepath.Join(t.TempDir(), "app.db")
@@ -170,47 +117,5 @@ func TestWorkerTimeScaleIsBounded(t *testing.T) {
 	options, err := parseWorkerFlags([]string{"-time-scale", "2"}, io.Discard)
 	if err != nil || options.timeScale != 2 {
 		t.Fatalf("%+v %v", options.timeScale, err)
-	}
-}
-
-func TestPurgeCommandNeedsATakedownFirst(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "app.db")
-	ctx := context.Background()
-	db, err := store.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	if err := db.CreateUpload(ctx, store.Upload{ID: "u", Owner: "o", SHA256: "s", Filename: "f", Kind: "apk", Size: 1, Path: "p", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.CreateJob(ctx, store.Job{ID: "j", UploadID: "u", Owner: "o", CreatedAt: now}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	var stderr bytes.Buffer
-	if err := dispatch(ctx, []string{"purge", "-db", path, "-job", "j"}, &stderr); err == nil || !strings.Contains(err.Error(), "takedown") {
-		t.Fatalf("a sample that is not taken down was purged: %v", err)
-	}
-	if err := dispatch(ctx, []string{"takedown", "-db", path, "-job", "j"}, &stderr); err != nil {
-		t.Fatal(err)
-	}
-	if err := dispatch(ctx, []string{"purge", "-db", path, "-job", "j"}, &stderr); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(stderr.String(), "s (1 jobs)") {
-		t.Fatalf("%s", stderr.String())
-	}
-	db, err = store.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.GetJob(ctx, "j"); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("the purged job is still stored: %v", err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
 	}
 }

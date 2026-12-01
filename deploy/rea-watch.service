@@ -1,7 +1,0 @@
-[Unit]
-Description=Check rea health, spend, disk and backups
-After=docker.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/rea-watch

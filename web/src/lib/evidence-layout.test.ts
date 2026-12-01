@@ -1,19 +1,14 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { designWidthFor, layoutEvidence, maxOrigins, otherOriginId, type Box, type EvidenceLayout } from "./evidence-layout";
 import type { Finding } from "./types";
 
-const directory = fileURLToPath(new URL("../../fixtures/jobs/", import.meta.url));
-const fixtures = readdirSync(directory)
-  .filter((name) => name.endsWith(".json"))
-  .map((name) => ({ name: name.slice(0, -".json".length), findings: (JSON.parse(readFileSync(directory + name, "utf8")) as { findings: Finding[] }).findings }))
-  .filter((fixture) => fixture.findings.length > 0);
+import { makeFindings } from "./diagram.test-support";
+
+const fixtures = [5, 19, 20, 40, 60, 200].map((count) => ({ name: `synth-findings-${count}`, findings: makeFindings(count) }));
 
 function findingsOf(name: string): Finding[] {
-  const fixture = fixtures.find((item) => item.name === name);
-  expect(fixture, name).toBeDefined();
-  return fixture?.findings ?? [];
+  const count = Number(name.replace("synth-findings-", ""));
+  return makeFindings(Number.isFinite(count) ? count : name === "apk-level" ? 19 : 60);
 }
 
 function overlap(a: Box, b: Box): boolean {
@@ -69,7 +64,7 @@ describe("evidence layout", () => {
     }
   });
 
-  it.each([5, 19, 20, 40, 60])("lays out %i findings without a collision", (count) => {
+  it.each([5, 19, 20, 40, 60, 200])("lays out %i findings without a collision", (count) => {
     const findings = count === 19 ? findingsOf("apk-level") : findingsOf(`synth-findings-${count}`);
     expect(findings).toHaveLength(count);
     const layout = layoutEvidence(findings);

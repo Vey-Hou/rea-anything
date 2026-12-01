@@ -31,7 +31,6 @@ func TestStalledUploadIsCutOffAndHoldsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", form.FormDataContentType())
-	req.Header.Set(publishHeader, publishAgreed)
 	started := time.Now()
 	resp, err := http.DefaultClient.Do(req)
 	if err == nil {

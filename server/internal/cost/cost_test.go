@@ -1,31 +1,14 @@
 package cost
 
 import (
-	"context"
 	"errors"
-	"io"
 	"math"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
-
-const catalogJSON = `{"data":[
-{"id":"other/model","pricings":{"prompt":[{"value":9,"unit":"perMTokens","currency":"USD"}],"completion":[{"value":9,"unit":"perMTokens","currency":"USD"}]}},
-{"id":"deepseek/flash","pricings":{
- "prompt":[{"value":0.075,"unit":"perMTokens","currency":"USD"},{"value":0.15,"unit":"perMTokens","currency":"USD"}],
- "input_cache_read":[{"value":0.0015,"unit":"perMTokens","currency":"USD"},{"value":0.003,"unit":"perMTokens","currency":"USD"}],
- "completion":[{"value":0.3,"unit":"perMTokens","currency":"USD"},{"value":0.6,"unit":"perMTokens","currency":"USD"}]}},
-{"id":"no/cache","pricings":{"prompt":[{"value":2,"unit":"perMTokens","currency":"USD"}],"completion":[{"value":4,"unit":"perMTokens","currency":"USD"}]}},
-{"id":"odd/unit","pricings":{"prompt":[{"value":2,"unit":"perKTokens","currency":"USD"}],"completion":[{"value":4,"unit":"perMTokens","currency":"USD"}]}},
-{"id":"odd/currency","pricings":{"prompt":[{"value":2,"unit":"perMTokens","currency":"CNY"}],"completion":[{"value":4,"unit":"perMTokens","currency":"USD"}]}},
-{"id":"free/model","pricings":{"prompt":[{"value":0,"unit":"perMTokens","currency":"USD"}],"completion":[{"value":4,"unit":"perMTokens","currency":"USD"}]}},
-{"id":"half/priced","pricings":{"prompt":[{"value":2,"unit":"perMTokens","currency":"USD"}]}}
-]}`
 
 var flashRates = Rates{Model: "deepseek/flash", PromptUSDPerMTok: 0.15, CacheReadUSDPerMTok: 0.003, CompletionUSDPerMTok: 0.6}
 
@@ -40,63 +23,6 @@ func closeTo(a, b float64) bool {
 func newLedger(t *testing.T) *Ledger {
 	t.Helper()
 	return OpenLedger(filepath.Join(t.TempDir(), "spend.jsonl"))
-}
-
-func TestParseRatesUsesHighestTier(t *testing.T) {
-	rates, err := ParseRates([]byte(catalogJSON), "deepseek/flash")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rates != flashRates {
-		t.Fatalf("got %+v want %+v", rates, flashRates)
-	}
-}
-
-func TestParseRatesChargesCacheAtPromptRateWhenUnlisted(t *testing.T) {
-	rates, err := ParseRates([]byte(catalogJSON), "no/cache")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rates.CacheReadUSDPerMTok != rates.PromptUSDPerMTok {
-		t.Fatalf("cache rate %v should equal prompt rate %v", rates.CacheReadUSDPerMTok, rates.PromptUSDPerMTok)
-	}
-}
-
-func TestParseRatesRejectsUnusablePricing(t *testing.T) {
-	for _, model := range []string{"missing/model", "odd/unit", "odd/currency", "free/model", "half/priced"} {
-		if _, err := ParseRates([]byte(catalogJSON), model); !errors.Is(err, ErrModelNotPriced) {
-			t.Errorf("%s: got %v want ErrModelNotPriced", model, err)
-		}
-	}
-	if _, err := ParseRates([]byte("not json"), "deepseek/flash"); err == nil {
-		t.Error("malformed catalog accepted")
-	}
-}
-
-func TestFetchRates(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if _, err := w.Write([]byte(catalogJSON)); err != nil {
-			t.Error(err)
-		}
-	}))
-	defer server.Close()
-	rates, err := FetchRates(context.Background(), server.Client(), server.URL, "deepseek/flash")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rates != flashRates {
-		t.Fatalf("got %+v", rates)
-	}
-}
-
-func TestFetchRatesRejectsErrorStatus(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, catalogJSON, http.StatusBadGateway)
-	}))
-	defer server.Close()
-	if _, err := FetchRates(context.Background(), server.Client(), server.URL, "deepseek/flash"); err == nil {
-		t.Fatal("error status accepted")
-	}
 }
 
 func TestCost(t *testing.T) {
@@ -330,38 +256,5 @@ func TestLimitsNeedACeiling(t *testing.T) {
 		if _, err := NewMeter("t", flashRates, limits, newLedger(t), fixedClock); err == nil {
 			t.Errorf("accepted %+v", limits)
 		}
-	}
-}
-
-func TestFetchRatesPatientlyRetriesTransientFailuresOnly(t *testing.T) {
-	calls := 0
-	failFirst := 2
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		if calls <= failFirst {
-			w.WriteHeader(http.StatusBadGateway)
-			return
-		}
-		_, _ = io.WriteString(w, `{"data":[{"id":"deepseek/flash","pricings":{"prompt":[{"value":0.5,"unit":"perMTokens","currency":"USD"}],"completion":[{"value":1,"unit":"perMTokens","currency":"USD"}]}}]}`)
-	}))
-	defer server.Close()
-	ctx := context.Background()
-	rates, err := FetchRatesPatiently(ctx, server.Client(), server.URL, "deepseek/flash", 3, time.Millisecond)
-	if err != nil || rates.PromptUSDPerMTok != 0.5 || calls != 3 {
-		t.Fatalf("%+v %v after %d calls", rates, err, calls)
-	}
-	calls, failFirst = 0, 99
-	if _, err := FetchRatesPatiently(ctx, server.Client(), server.URL, "deepseek/flash", 3, time.Millisecond); err == nil || calls != 3 {
-		t.Fatalf("%v after %d calls", err, calls)
-	}
-	calls, failFirst = 0, 0
-	if _, err := FetchRatesPatiently(ctx, server.Client(), server.URL, "someone/else", 3, time.Millisecond); !errors.Is(err, ErrModelNotPriced) || calls != 1 {
-		t.Fatalf("%v after %d calls", err, calls)
-	}
-	stopped, cancel := context.WithCancel(ctx)
-	cancel()
-	calls, failFirst = 0, 99
-	if _, err := FetchRatesPatiently(stopped, server.Client(), server.URL, "deepseek/flash", 3, time.Hour); !errors.Is(err, context.Canceled) {
-		t.Fatalf("%v", err)
 	}
 }

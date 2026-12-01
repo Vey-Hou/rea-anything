@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { acceptedText, advisedKinds, describedKinds, kindName, supportLabel, supportNote, waitText } from "./format";
-import { apiQuery, appsQuery, conditions, facetQuery, isFiltered, mapsLink, pageLink, parseFormats, platformCounts, platformGroups, readMapSearch, toggled, type MapSearch } from "./formats";
+import { parseFormats } from "./formats";
 
 const published: Record<string, "full" | "metadata" | "unsupported"> = {
   apk: "full", xapk: "full", apks: "full", ipa: "full", jar: "full", war: "full", electron: "full", asar: "full",
@@ -68,63 +68,3 @@ describe("waitText", () => {
   });
 });
 
-describe("public map search", () => {
-  const blank: MapSearch = { q: "", origin: "", platform: "", has: [], by: "job", after: "" };
-
-  it("accepts only what the page offers and trims the rest", () => {
-    expect(readMapSearch({})).toEqual(blank);
-    expect(readMapSearch({ q: "  level  ", platform: "android", after: `1700000000000.${"a".repeat(32)}`, origin: " Level#onCreate ", has: "observed,network,nonsense" })).toEqual({
-      q: "level",
-      origin: "Level#onCreate",
-      platform: "android",
-      has: ["network", "observed"],
-      by: "job",
-      after: `1700000000000.${"a".repeat(32)}`,
-    });
-    expect(readMapSearch({ q: ["a", "b"], platform: "plan9", after: "../etc", by: "everything", has: "<script>" })).toEqual({ ...blank, q: "a" });
-    expect(Array.from(readMapSearch({ q: "字".repeat(200) }).q)).toHaveLength(64);
-    expect(Array.from(readMapSearch({ origin: "字".repeat(200) }).origin)).toHaveLength(64);
-    expect(readMapSearch({ q: "a\u0001b\u007fc", origin: "\u0000x" })).toEqual({ ...blank, q: "abc", origin: "x" });
-    expect(readMapSearch({ after: `0.${"a".repeat(32)}` }).after).toBe("");
-    expect(readMapSearch({ by: "app", platform: "windows", after: `5.${"a".repeat(32)}` })).toEqual({ ...blank, by: "app" });
-    expect(readMapSearch({ by: "app", platform: "ios" }).platform).toBe("ios");
-  });
-
-  it("turns a platform into the kinds the API filters by and passes the conditions on", () => {
-    expect(apiQuery(blank, 24)).toBe("limit=24");
-    expect(apiQuery({ ...blank, q: "org.example", platform: "windows" }, 24)).toBe("q=org.example&kind=pe%2Cdotnet%2Cnetbundle%2Cmsi%2Cnsis%2Cinno&limit=24");
-    expect(apiQuery({ ...blank, q: "100%", after: `5.${"b".repeat(32)}` }, 2)).toBe(`q=100%25&limit=2&after=5.${"b".repeat(32)}`);
-    expect(apiQuery({ ...blank, origin: "okhttp3", has: ["network", "inferred"] }, 5)).toBe("origin=okhttp3&has=network%2Cinferred&limit=5");
-    expect(facetQuery({ ...blank, q: "a", has: ["network"], after: "ignored" })).toBe("q=a&has=network");
-    expect(appsQuery({ ...blank, q: "org", platform: "android", has: ["network"] }, 9)).toBe("limit=9&q=org&platform=android");
-    expect(appsQuery({ ...blank, platform: "windows" }, 9)).toBe("limit=9");
-  });
-
-  it("keeps the search when moving between pages and views", () => {
-    expect(pageLink({ ...blank, after: "x" }, "")).toBe("/maps");
-    expect(pageLink({ ...blank, q: "计算", platform: "android" }, `9.${"c".repeat(32)}`)).toBe(`/maps?q=%E8%AE%A1%E7%AE%97&platform=android&after=9.${"c".repeat(32)}`);
-    expect(mapsLink({ ...blank, q: "a", has: ["network"], after: "x" }, { has: ["network", "inferred"] })).toBe("/maps?q=a&has=network%2Cinferred");
-    expect(mapsLink({ ...blank, q: "a", origin: "Level", has: ["network"] }, { by: "app" })).toBe("/maps?by=app&q=a");
-    expect(toggled(["network"], "observed")).toEqual(["network", "observed"]);
-    expect(toggled(["network", "observed"], "network")).toEqual(["observed"]);
-    expect(toggled([], "nonsense")).toEqual([]);
-    expect(isFiltered(blank)).toBe(false);
-    expect(isFiltered({ ...blank, by: "app" })).toBe(false);
-    expect(isFiltered({ ...blank, origin: "x" })).toBe(true);
-  });
-
-  it("adds file kinds up into platforms for the counts", () => {
-    const counts = platformCounts({ apk: 3, xapk: 1, ipa: 2, elf: 4, unknown: 9 });
-    expect(counts.find((item) => item.id === "android")?.count).toBe(4);
-    expect(counts.find((item) => item.id === "ios")?.count).toBe(2);
-    expect(counts.find((item) => item.id === "windows")?.count).toBe(0);
-    expect(conditions.map((item) => item.id)).toEqual(["network", "third_party", "permission", "notable", "inferred", "observed"]);
-  });
-
-  it("offers every kind that can be analyzed under exactly one platform", () => {
-    const grouped = platformGroups.flatMap((group) => group.kinds);
-    expect(new Set(grouped).size).toBe(grouped.length);
-    const analyzable = Object.keys(published).filter((kind) => published[kind] !== "unsupported");
-    expect([...grouped].sort()).toEqual(analyzable.sort());
-  });
-});

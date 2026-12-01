@@ -143,7 +143,7 @@ func TestTypeComesFromContentNotTheName(t *testing.T) {
 }
 
 func TestChoiceIsReportedAsAValidFinding(t *testing.T) {
-	long := strings.Repeat("很长的目录名", 30) + "/tool"
+	long := strings.Repeat("很长的目录名/", 30) + "tool"
 	choice, err := chooseFrom(t,
 		entry{name: long, body: elfBytes(900)},
 		entry{name: "b", body: elfBytes(10)}, entry{name: "c", body: elfBytes(10)}, entry{name: "d", body: elfBytes(10)},

@@ -45,61 +45,12 @@
   --danger-line: #3a1a16;
   --danger-bg: #140b0a;
   --notice: rgba(245, 184, 61, 0.12);
-  --font-sans: var(--font-inter), var(--font-noto), "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: var(--font-mono-face), ui-monospace, "SF Mono", Menlo, monospace;
+  --font-sans:  "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono:  ui-monospace, "SF Mono", Menlo, monospace;
 }
-
-* {
-  box-sizing: border-box;
-}
-
-html {
-  -webkit-text-size-adjust: 100%;
-  scroll-padding-top: 88px;
-}
-
-body {
-  position: relative;
-  min-height: 100vh;
-  margin: 0;
-  background: radial-gradient(70% 560px at 50% -160px, rgba(255, 91, 31, 0.11), transparent 70%) no-repeat, var(--bg);
-  color: var(--text);
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
-}
-
-body::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-  background-size: 96px 96px;
-}
-
-a {
-  color: var(--text);
-}
-
-a:hover {
-  color: var(--text-bright);
-}
-
-button {
-  font: inherit;
-}
-
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important;
-    transition: none !important;
-  }
-}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: #111110; color: var(--text); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+button, input { font: inherit; }
+a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }

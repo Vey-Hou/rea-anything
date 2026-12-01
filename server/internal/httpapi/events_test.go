@@ -96,6 +96,27 @@ func status(t *testing.T, event sse) statusEvent {
 	return decoded
 }
 
+func waitStatus(t *testing.T, events <-chan sse, matches func(statusEvent) bool) statusEvent {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event, open := <-events:
+			if !open {
+				t.Fatal("stream closed before the expected status")
+			}
+			if event.name == "status" {
+				value := status(t, event)
+				if matches(value) {
+					return value
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for the expected status")
+		}
+	}
+}
+
 func addFinding(t *testing.T, f *fixture, jobID, label string) {
 	t.Helper()
 	item := store.Finding{Category: "permission", Label: label, Summary: "s", Confidence: "observed", CreatedAt: time.Now(), Evidence: []store.Evidence{{Source: "manifest"}}}
@@ -125,13 +146,13 @@ func followToCompletion(t *testing.T, f *fixture, jobID string, events <-chan ss
 	if _, err := f.api.Store.ClaimNextJob(ctx, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if moved := status(t, next(t, events, "status")); moved.QueuePosition != 1 {
+	if moved := waitStatus(t, events, func(value statusEvent) bool { return value.QueuePosition == 1 }); moved.QueuePosition != 1 {
 		t.Fatalf("%+v", moved)
 	}
 	if _, err := f.api.Store.ClaimNextJob(ctx, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if running := status(t, next(t, events, "status")); running.Status != store.StatusRunning || running.QueuePosition != 0 {
+	if running := waitStatus(t, events, func(value statusEvent) bool { return value.Status == store.StatusRunning }); running.Status != store.StatusRunning || running.QueuePosition != 0 {
 		t.Fatalf("%+v", running)
 	}
 	addFinding(t, f, jobID, "first")
@@ -141,7 +162,7 @@ func followToCompletion(t *testing.T, f *fixture, jobID string, events <-chan ss
 	if err := f.api.Store.UpdateProgress(ctx, jobID, 4, 0.01); err != nil {
 		t.Fatal(err)
 	}
-	if progressed := status(t, next(t, events, "status")); progressed.Steps != 4 {
+	if progressed := waitStatus(t, events, func(value statusEvent) bool { return value.Steps == 4 }); progressed.Steps != 4 {
 		t.Fatalf("%+v", progressed)
 	}
 	addFinding(t, f, jobID, "second")

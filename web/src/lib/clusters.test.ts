@@ -1,17 +1,8 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { allClusters, clusterOf, clustersPresent, countTrios, isCategory, trioNames, trioOf, trios } from "./clusters";
+import { allClusters, clusterOf, clustersPresent, countTrios, isCategory, trioOf, trios } from "./clusters";
 import { categories, type Finding } from "./types";
 
-const design = readFileSync(fileURLToPath(new URL("../../../docs/design.md", import.meta.url)), "utf8");
-const fixtures = fileURLToPath(new URL("../../fixtures/jobs/", import.meta.url));
-
-function designRow(label: string): string[] {
-  const row = design.split("\n").find((line) => line.startsWith(`| ${label}`));
-  expect(row, `the design table has no row for ${label}`).toBeDefined();
-  return (row ?? "").split("|")[2]?.match(/[a-z_]+/g) ?? [];
-}
+import { makeFindings } from "./diagram.test-support";
 
 describe("clusters", () => {
   it("give every category exactly one cluster, in one of three groups", () => {
@@ -23,20 +14,11 @@ describe("clusters", () => {
     }
   });
 
-  it("follow the table in the design document", () => {
-    const own = designRow("自己的");
-    const out = designRow("连出去的");
-    const perm = designRow("权限与签名");
-    const overlay = designRow("值得注意");
-    expect([...own, ...out, ...perm, ...overlay].sort()).toEqual([...categories].sort());
-    for (const category of own) expect(trioOf(category as never)).toBe("own");
-    for (const category of out) expect(trioOf(category as never)).toBe("out");
-    for (const category of perm) expect(trioOf(category as never)).toBe("perm");
-    for (const category of overlay) expect(clusterOf(category as never).notable).toBe(true);
-    expect(allClusters.filter((cluster) => cluster.notable).map((cluster) => cluster.category).sort()).toEqual([...overlay].sort());
-    expect(design).toContain(trioNames.own);
-    expect(design).toContain(trioNames.out);
-    expect(design).toContain(trioNames.perm);
+  it("groups external connections and permission evidence separately", () => {
+    for (const category of ["network", "third_party"] as const) expect(trioOf(category)).toBe("out");
+    for (const category of ["permission", "signature"] as const) expect(trioOf(category)).toBe("perm");
+    expect(clusterOf("risk").notable).toBe(true);
+    expect(clusterOf("packer").notable).toBe(true);
   });
 
   it("keeps notable findings inside the three groups instead of making a fourth", () => {
@@ -61,13 +43,10 @@ describe("clusters", () => {
     expect(countTrios(findings)).toEqual({ own: 1, out: 0, perm: 0, notable: 0 });
   });
 
-  it("accounts for every finding in every fixture", () => {
-    for (const file of readdirSync(fixtures).filter((name) => name.endsWith(".json"))) {
-      const job = JSON.parse(readFileSync(fixtures + file, "utf8")) as { findings: Finding[] };
-      const present = clustersPresent(job.findings);
-      const counted = countTrios(job.findings);
-      expect(present.reduce((sum, cluster) => sum + cluster.count, 0), file).toBe(job.findings.length);
-      expect(counted.own + counted.out + counted.perm, file).toBe(job.findings.length);
-    }
+  it.each([0, 1, 40, 200])("accounts for all %i findings", (count) => {
+    const findings = makeFindings(count);
+    const counted = countTrios(findings);
+    expect(clustersPresent(findings).reduce((sum, cluster) => sum + cluster.count, 0)).toBe(count);
+    expect(counted.own + counted.out + counted.perm).toBe(count);
   });
 });

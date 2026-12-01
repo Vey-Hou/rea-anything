@@ -15,16 +15,13 @@ import (
 	"syscall"
 	"time"
 
-	"rea-anything/server/internal/backup"
 	"rea-anything/server/internal/cost"
 	"rea-anything/server/internal/dshrun"
 	"rea-anything/server/internal/estimate"
 	"rea-anything/server/internal/filekind"
 	"rea-anything/server/internal/httpapi"
-	"rea-anything/server/internal/keys"
 	"rea-anything/server/internal/profile"
 	"rea-anything/server/internal/queue"
-	"rea-anything/server/internal/remote"
 	"rea-anything/server/internal/sandbox"
 	"rea-anything/server/internal/store"
 	"rea-anything/server/internal/upload"
@@ -32,111 +29,22 @@ import (
 )
 
 const (
-	shutdownGrace      = 10 * time.Second
-	readHeaderTimeout  = 10 * time.Second
-	staleJobReason     = "worker restarted while the job was running"
-	sweepInterval      = time.Minute
-	leftoverInterval   = 10 * time.Minute
-	defaultMaxUpload   = 100 << 20
-	defaultMinFree     = 2 << 30
-	defaultUploadTTL   = 6 * time.Hour
-	defaultLinkTimeout = 10 * time.Minute
-	defaultLinkSlots   = 2
-	pricingTimeout     = 30 * time.Second
-	pricingAttempts    = 3
-	pricingPause       = 2 * time.Second
-	keyVariable        = "ZENMUX_API_KEY"
-	sealVariable       = "REA_KEY_SEAL_SECRET"
-	backupKeyVariable  = "REA_BACKUP_KEY"
-	userSpendCeiling   = 1_000_000
-	maxTimeScale       = 4
+	shutdownGrace     = 10 * time.Second
+	readHeaderTimeout = 10 * time.Second
+	staleJobReason    = "worker restarted while the job was running"
+	sweepInterval     = time.Minute
+	leftoverInterval  = 10 * time.Minute
+	defaultMaxUpload  = 100 << 20
+	defaultMinFree    = 2 << 30
+	defaultUploadTTL  = 6 * time.Hour
+	keyVariable       = "DEEPSEEK_API_KEY"
+	maxTimeScale      = 4
 )
 
 type command func(ctx context.Context, args []string, stderr io.Writer) error
 
 func commands() map[string]command {
-	return map[string]command{"api": runAPI, "worker": runWorker, "executor": runExecutor,
-		"takedown": moderate("takedown", "sample %s is taken down: its jobs are hidden, its queued jobs are stopped, and the file can no longer be submitted", takedown),
-		"restore":  moderate("restore", "sample %s is no longer taken down: its completed jobs are public again and the file can be submitted again", restore),
-		"purge":    moderate("purge", "sample %s is purged: every job and result of it is deleted for good, and the file stays blocked", purge),
-		"jobs":     listJobs,
-		"stats":    showStats,
-		"origins":  fillOrigins,
-		"backup":   archive("backup", "write an encrypted snapshot of the database to -out", backup.Create),
-		"recover":  archive("recover", "rebuild the database at -db from the encrypted backup at -out; refuses to overwrite", recoverDatabase),
-	}
-}
-
-func recoverDatabase(ctx context.Context, key []byte, dbPath, backupPath string) error {
-	return backup.Restore(ctx, key, backupPath, dbPath)
-}
-
-func archive(name, usage string, act func(ctx context.Context, key []byte, dbPath, filePath string) error) command {
-	return func(ctx context.Context, args []string, stderr io.Writer) error {
-		flags := flag.NewFlagSet(name, flag.ContinueOnError)
-		flags.SetOutput(stderr)
-		dbPath := flags.String("db", "data/app.db", "SQLite database path")
-		filePath := flags.String("out", "", "path of the encrypted backup file")
-		if err := flags.Parse(args); err != nil {
-			return err
-		}
-		if *filePath == "" {
-			return fmt.Errorf("usage: server %s -db PATH -out FILE (%s); the key is read from %s", name, usage, backupKeyVariable)
-		}
-		key, err := backup.ParseKey(os.Getenv(backupKeyVariable))
-		if err != nil {
-			return fmt.Errorf("%s: %w", backupKeyVariable, err)
-		}
-		if err := act(ctx, key, *dbPath, *filePath); err != nil {
-			return err
-		}
-		_, err = fmt.Fprintf(stderr, "%s finished: %s\n", name, *filePath)
-		return err
-	}
-}
-
-func moderate(name, usage string, act func(context.Context, *store.Store, string) (string, error)) command {
-	return func(ctx context.Context, args []string, stderr io.Writer) error {
-		flags := flag.NewFlagSet(name, flag.ContinueOnError)
-		flags.SetOutput(stderr)
-		dbPath := flags.String("db", "data/app.db", "SQLite database path")
-		jobID := flags.String("job", "", "id of the job")
-		if err := flags.Parse(args); err != nil {
-			return err
-		}
-		if *jobID == "" {
-			return fmt.Errorf("usage: server %s -job ID [-db PATH]", name)
-		}
-		db, err := store.Open(ctx, *dbPath)
-		if err != nil {
-			return err
-		}
-		sha256, err := act(ctx, db, *jobID)
-		if err != nil {
-			return errors.Join(err, db.Close())
-		}
-		log.New(stderr, "", log.LstdFlags).Printf(usage, sha256)
-		return db.Close()
-	}
-}
-
-func takedown(ctx context.Context, db *store.Store, jobID string) (string, error) {
-	return db.Takedown(ctx, jobID, time.Now())
-}
-
-func purge(ctx context.Context, db *store.Store, jobID string) (string, error) {
-	purged, err := db.Purge(ctx, jobID, time.Now())
-	if errors.Is(err, store.ErrNotTakenDown) {
-		return "", fmt.Errorf("purge: take the sample down first with server takedown -job %s", jobID)
-	}
-	if errors.Is(err, store.ErrJobRunning) {
-		return "", errors.New("purge: an analysis of this sample is still running; wait until it ends")
-	}
-	return fmt.Sprintf("%s (%d jobs)", purged.SHA256, purged.Jobs), err
-}
-
-func restore(ctx context.Context, db *store.Store, jobID string) (string, error) {
-	return db.Restore(ctx, jobID)
+	return map[string]command{"api": runAPI, "worker": runWorker}
 }
 
 func newMux() *http.ServeMux {
@@ -165,14 +73,6 @@ func serve(ctx context.Context, listener net.Listener, handler http.Handler) err
 	return nil
 }
 
-func sealerFromEnv() (*keys.Sealer, error) {
-	secret := os.Getenv(sealVariable)
-	if secret == "" {
-		return nil, nil
-	}
-	return keys.NewSealer(secret)
-}
-
 func runAPI(ctx context.Context, args []string, stderr io.Writer) error {
 	flags := flag.NewFlagSet("api", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -183,8 +83,6 @@ func runAPI(ctx context.Context, args []string, stderr io.Writer) error {
 	uploadTTL := flags.Duration("upload-ttl", defaultUploadTTL, "how long an uploaded file is kept")
 	metricsAddr := flags.String("metrics-addr", "", "separate listen address for GET /metrics; empty turns metrics off. Never the public address: metrics are not served there")
 	workerLanes := flags.Int("worker-lanes", 1, "how many platform-key analyses the worker runs at once; only used to estimate queue waits")
-	userLanes := flags.Int("byok-lanes", 0, "how many extra worker lanes run only own-key jobs; only used to estimate queue waits")
-	remoteLanes := flags.Int("remote-lanes", 0, "how many platform-key analyses the remote executor runs at once; only used to estimate queue waits")
 	minFree := flags.Int64("min-free-bytes", defaultMinFree, "free space that must remain on the upload disk after the largest possible upload; 0 turns the check off")
 	limits := queue.DefaultLimits()
 	flags.IntVar(&limits.MaxQueued, "max-queued", limits.MaxQueued, "most jobs waiting at once")
@@ -192,9 +90,6 @@ func runAPI(ctx context.Context, args []string, stderr io.Writer) error {
 	flags.IntVar(&limits.OwnerDaily, "owner-daily", limits.OwnerDaily, "platform-key jobs one owner may start per day")
 	flags.IntVar(&limits.IPHourly, "ip-hourly", limits.IPHourly, "uploads one address may make per hour")
 	flags.IntVar(&limits.IPPlatformDaily, "ip-platform-daily", limits.IPPlatformDaily, "platform-key jobs one address may start per day, whatever owner token it sends")
-	linkFetch := flags.Bool("link-fetch", false, "accept https download links and fetch the file from the server; needs outbound HTTPS (port 443) to public addresses")
-	linkTimeout := flags.Duration("link-timeout", defaultLinkTimeout, "longest one download from a link may take")
-	linkSlots := flags.Int("link-concurrency", defaultLinkSlots, "downloads from links running at once")
 	accept := flags.String("accept", string(filekind.APK), "comma-separated file kinds accepted for analysis")
 	trustedProxies := flags.String("trusted-proxies", "", "comma-separated addresses or CIDRs of proxies whose forwarding header is believed")
 	trustedIPHeader := flags.String("trusted-ip-header", httpapi.DefaultForwardedHeader, "forwarding header read from trusted proxies")
@@ -213,19 +108,8 @@ func runAPI(ctx context.Context, args []string, stderr io.Writer) error {
 	if missing := profile.Covers(accepted); len(missing) > 0 {
 		return fmt.Errorf("no analysis profile for accepted kinds %s; available: %s", strings.Join(missing, ", "), strings.Join(profile.Kinds(), ", "))
 	}
-	sampleKey, err := sampleKeyFromEnv()
-	if err != nil {
-		return err
-	}
-	sealer, err := sealerFromEnv()
-	if err != nil {
-		return err
-	}
 	if *maxUpload <= 0 || *uploadTTL <= 0 {
 		return errors.New("max-upload-bytes and upload-ttl must be positive")
-	}
-	if *linkTimeout <= 0 || *linkSlots <= 0 {
-		return errors.New("link-timeout and link-concurrency must be positive")
 	}
 	if *minFree < 0 {
 		return errors.New("min-free-bytes must not be negative")
@@ -249,16 +133,11 @@ func runAPI(ctx context.Context, args []string, stderr io.Writer) error {
 		Now:         time.Now,
 		Events:      httpapi.DefaultEventSettings(),
 		Limiter:     &queue.Limiter{Store: db, Limits: limits, Now: time.Now},
-		Sealer:      sealer,
-		WorkerLanes: estimate.Lanes{Platform: *workerLanes + *remoteLanes, User: *userLanes},
+		WorkerLanes: estimate.Lanes{Platform: *workerLanes},
 
-		TrustedIPHeader:   *trustedIPHeader,
-		TrustedProxies:    proxies,
-		SecureCookies:     *secureCookies,
-		ExecutorSampleKey: sampleKey,
-	}
-	if *linkFetch {
-		api.Links = remote.New(*maxUpload, *linkTimeout, *linkSlots)
+		TrustedIPHeader: *trustedIPHeader,
+		TrustedProxies:  proxies,
+		SecureCookies:   *secureCookies,
 	}
 	mux := newMux()
 	api.Routes(mux)
@@ -289,10 +168,9 @@ func runAPI(ctx context.Context, args []string, stderr io.Writer) error {
 type workerOptions struct {
 	dbPath, uploadDir, socket, image, network, runtime string
 	dockerHost, runnerProxy, hostUploads               string
-	executorListen, runnerDigest, executorPublicBase   string
-	ledger, userLedger, model, modelsURL               string
+	ledger, model                                      string
 	runLimit, dailyLimit, totalLimit, cpus, timeScale  float64
-	maxSteps, concurrency, userLanes, remoteLanes      int
+	maxSteps, concurrency                              int
 	maxTokens, memoryBytes, pids                       int64
 	timeout, poll                                      time.Duration
 }
@@ -311,9 +189,7 @@ func parseWorkerFlags(args []string, stderr io.Writer) (workerOptions, error) {
 	flags.StringVar(&o.network, "network", "none", "container network for the runner")
 	flags.StringVar(&o.runtime, "runtime", "", "container runtime, for example runsc")
 	flags.StringVar(&o.ledger, "ledger", "data/spend.jsonl", "spend ledger path")
-	flags.StringVar(&o.userLedger, "user-ledger", "data/user-spend.jsonl", "spend ledger for jobs run with user keys")
-	flags.StringVar(&o.model, "model", "deepseek/deepseek-v4.1-flash", "model id in the pricing catalog")
-	flags.StringVar(&o.modelsURL, "models-url", "https://zenmux.ai/api/v1/models", "pricing catalog URL")
+	flags.StringVar(&o.model, "model", "deepseek-flash", "model id used by the runner")
 	flags.Float64Var(&o.runLimit, "run-limit", 0.50, "USD limit for one analysis")
 	flags.Float64Var(&o.dailyLimit, "daily-limit", 5.00, "USD limit per UTC day across platform-key analyses; 0 disables it")
 	flags.Float64Var(&o.totalLimit, "total-limit", 0, "USD limit across the whole ledger; 0 disables it")
@@ -326,16 +202,8 @@ func parseWorkerFlags(args []string, stderr io.Writer) (workerOptions, error) {
 	flags.Float64Var(&o.timeScale, "time-scale", 1, "multiply every wall clock limit by this, for slower runtimes such as runsc (1 to 4)")
 	flags.Int64Var(&o.pids, "pids", 512, "runner process limit")
 	flags.IntVar(&o.concurrency, "concurrency", 1, "platform-key analyses run at the same time, each in its own one-shot container with its own memory and CPU limits")
-	flags.IntVar(&o.userLanes, "byok-concurrency", 0, "extra lanes that only run jobs with the owner's own key; 0 leaves those jobs to idle platform lanes")
-	flags.IntVar(&o.remoteLanes, "remote-lanes", 0, "lanes that run platform-key analyses on remote executors, open only while an executor is connected")
-	flags.StringVar(&o.executorListen, "executor-listen", "", "address the executor gateway listens on; empty keeps it closed")
-	flags.StringVar(&o.runnerDigest, "runner-digest", "", "rea.runner-digest label an executor's runner image must carry")
-	flags.StringVar(&o.executorPublicBase, "executor-public-base", "", "public site URL executors may fetch samples from through the api, besides the gateway")
 	if err := flags.Parse(args); err != nil {
 		return o, err
-	}
-	if o.remoteLanes > 0 && o.executorListen == "" {
-		return o, errRemoteWithoutGateway
 	}
 	if o.timeScale < 1 || o.timeScale > maxTimeScale {
 		return o, fmt.Errorf("time-scale must be between 1 and %d", maxTimeScale)
@@ -343,19 +211,12 @@ func parseWorkerFlags(args []string, stderr io.Writer) (workerOptions, error) {
 	return o, nil
 }
 
-func liveRates(modelsURL, model string) func(context.Context) (cost.Rates, error) {
-	client := &http.Client{Timeout: pricingTimeout}
-	return func(ctx context.Context) (cost.Rates, error) {
-		return cost.FetchRatesPatiently(ctx, client, modelsURL, model, pricingAttempts, pricingPause)
-	}
-}
-
 func runWorker(ctx context.Context, args []string, stderr io.Writer) error {
 	o, err := parseWorkerFlags(args, stderr)
 	if err != nil {
 		return err
 	}
-	sealer, err := sealerFromEnv()
+	rates, err := configuredRates(o.model)
 	if err != nil {
 		return err
 	}
@@ -389,28 +250,15 @@ func runWorker(ctx context.Context, args []string, stderr io.Writer) error {
 	}()
 	apiKey := os.Getenv(keyVariable)
 	runner := &worker.Worker{
-		Store: db, Sandbox: engine, Rates: liveRates(o.modelsURL, o.model),
+		Store: db, Sandbox: engine, Rates: func(context.Context) (cost.Rates, error) { return rates, nil },
 		Ledger:     cost.OpenLedger(o.ledger),
 		CostLimits: cost.Limits{RunUSD: o.runLimit, DailyUSD: o.dailyLimit, TotalUSD: o.totalLimit},
 		RunLimits:  dshrun.Limits{MaxSteps: o.maxSteps, MaxTokens: o.maxTokens, Timeout: o.timeout},
 		Image:      o.image, Network: o.network, Runtime: o.runtime,
 		MemoryBytes: o.memoryBytes, CPUs: o.cpus, PIDs: o.pids, TimeScale: o.timeScale,
-		APIKey: apiKey, Sealer: sealer, UserLedger: cost.OpenLedger(o.userLedger),
-		UserLimits:  cost.Limits{RunUSD: o.runLimit, TotalUSD: userSpendCeiling},
+		APIKey:      apiKey,
 		RunnerProxy: o.runnerProxy, HostUploads: o.hostUploads,
 		Poll: o.poll, Log: logger, Now: time.Now, Concurrency: o.concurrency,
-		UserLanes: o.userLanes,
-	}
-	gatewayDone := finished()
-	if o.executorListen != "" {
-		gateway, done, err := startGateway(ctx, gatewayOptions{
-			listen: o.executorListen, runnerDigest: o.runnerDigest, publicBase: o.executorPublicBase,
-			memoryBytes: o.memoryBytes, cpus: o.cpus, pids: o.pids,
-		}, logger)
-		if err != nil {
-			return errors.Join(err, db.Close())
-		}
-		runner.Remote, runner.RemoteLanes, gatewayDone = gateway.Sandbox(o.image), o.remoteLanes, done
 	}
 	runErr := runner.Run(ctx)
 	if runErr != nil {
@@ -418,7 +266,7 @@ func runWorker(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	<-swept
 	<-reaped
-	return errors.Join(<-gatewayDone, db.Close())
+	return db.Close()
 }
 
 func removeLeftovers(ctx context.Context, engine worker.Leftovers, db *store.Store, logger *log.Logger, every time.Duration) {
@@ -471,11 +319,11 @@ func sweepExpired(ctx context.Context, uploads *upload.Service, logger *log.Logg
 
 func dispatch(ctx context.Context, args []string, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: server <api|worker|takedown|restore|purge|jobs|stats|backup|recover> [flags]")
+		return errors.New("usage: server <api|worker> [flags]")
 	}
 	run, ok := commands()[args[0]]
 	if !ok {
-		return fmt.Errorf("unknown command %q, want api, worker, takedown, restore, purge, jobs, stats, backup or recover", args[0])
+		return fmt.Errorf("unknown command %q, want api or worker", args[0])
 	}
 	return run(ctx, args[1:], stderr)
 }

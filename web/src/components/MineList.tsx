@@ -1,128 +1,35 @@
 "use client";
-
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { fetchMine } from "@/lib/api";
-import { compareLink } from "@/lib/compare";
-import { formatDate, initialOf, platformOf } from "@/lib/format";
-import { stateCard, type StateCard } from "@/lib/state-card";
-import { isPublished } from "@/lib/publication";
-import { isTerminal, type Listing } from "@/lib/types";
-import { DeleteJob } from "./DeleteJob";
-import { OrbitMap } from "./OrbitMap";
-import mine from "./mine.module.css";
-import styles from "./pages.module.css";
+import { deleteJob, fetchMine } from "@/lib/api";
+import { formatBytes, formatDate } from "@/lib/format";
+import type { Listing } from "@/lib/types";
+import styles from "@/app/local.module.css";
 
-function cardOf(item: Listing): StateCard {
-  return stateCard({ status: item.status, error: item.error, findings: item.categories.length, takenDown: item.taken_down, limited: item.limited, mine: true, live: false });
-}
-
-function statusText(item: Listing, card: StateCard): string {
-  if (isPublished(item)) return `${item.limited ? "结果有限 · " : ""}已公开`;
-  return card.label;
-}
-
+const statuses: Record<string, string> = { queued: "等待分析", running: "分析中", completed: "已完成", failed: "失败", budget_exceeded: "达到费用上限", timeout: "超时", step_limit: "达到步骤上限", token_limit: "达到 token 上限" };
 export function MineList() {
   const [items, setItems] = useState<Listing[]>();
-  const [failed, setFailed] = useState(false);
-  const [picked, setPicked] = useState<string[]>([]);
-
-  function toggle(id: string) {
-    setPicked((current) => (current.includes(id) ? current.filter((other) => other !== id) : [...current, id].slice(-2)));
-  }
-
+  const [error, setError] = useState("");
   useEffect(() => {
     let cancelled = false;
-    fetchMine()
-      .then((list) => {
-        if (!cancelled) setItems(list);
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
+    fetchMine().then((value) => { if (!cancelled) setItems(value); }).catch(() => { if (!cancelled) setError("任务列表加载失败，请刷新重试。"); });
+    return () => { cancelled = true; };
   }, []);
-
-  const finished = items?.filter((item) => isTerminal(item.status)).length ?? 0;
-  const [first, second] = picked;
-  return (
-    <main className={mine.main}>
-      <section className={mine.intro}>
-        <span className={mine.eyebrow}>这台设备</span>
-        <h1 className={mine.title}>我的地图</h1>
-        <p className={mine.lede}>{items && items.length > 0 ? `共 ${items.length} 次分析，${finished} 次已结束。点开查看报告，勾选两次可以对比差异。` : "在这台设备上做过的分析都会列在这里。"}</p>
-      </section>
-      {failed ? <p className={styles.formNote}>列表加载失败，请刷新重试。</p> : null}
-      {items && items.length === 0 ? (
-        <div className={mine.empty}>
-          <span className={mine.emptyTitle}>还没有分析记录</span>
-          <span className={mine.emptyText}>拖入一个安装包，几分钟后就能在这里看到它的地图。</span>
-          <Link className={mine.cta} href="/#upload">
-            分析一个应用
-          </Link>
-        </div>
-      ) : null}
-      {items && items.length > 0 ? (
-        <ul className={mine.cards}>
-          {items.map((item) => ({ item, card: cardOf(item) })).map(({ item, card }) => (
-            <li key={item.id} className={`${mine.card} ${picked.includes(item.id) ? mine.cardPicked : ""}`}>
-              <Link href={`/jobs/${item.id}`} className={mine.open}>
-                <span className={mine.thumb} aria-hidden="true">
-                  <OrbitMap items={item.categories.map((category) => ({ category }))} initial={initialOf(item.app_name ?? "?")} label="" whole />
-                </span>
-                <span className={mine.body}>
-                  <span className={mine.head}>
-                    <span className={mine.name}>{item.app_name ?? "未命名应用"}</span>
-                    <span className={`${mine.status} ${mine[`status_${card.tone}`]}`}>
-                      <span className={mine.statusDot} aria-hidden="true" />
-                      {statusText(item, card)}
-                    </span>
-                  </span>
-                  <span className={mine.line}>{item.status === "completed" && !item.taken_down && item.headline ? item.headline : card.title}</span>
-                  <span className={mine.meta}>
-                    {platformOf(item.kind)} · {formatDate(item.created_at)}
-                  </span>
-                </span>
-              </Link>
-              <span className={mine.actions}>
-                {isTerminal(item.status) ? (
-                  <label className={mine.pick}>
-                    <input type="checkbox" checked={picked.includes(item.id)} onChange={() => toggle(item.id)} />
-                    对比
-                  </label>
-                ) : (
-                  <span />
-                )}
-                {item.status === "running" || item.status === "completed" ? null : (
-                  <DeleteJob
-                    jobId={item.id}
-                    name={item.app_name ?? "未命名应用"}
-                    onDeleted={() => {
-                      setItems((current) => current?.filter((other) => other.id !== item.id));
-                      setPicked((current) => current.filter((other) => other !== item.id));
-                    }}
-                  />
-                )}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {picked.length > 0 ? (
-        <div className={mine.tray} role="status">
-          <span className={mine.trayText}>{picked.length === 2 ? "已选 2 / 2" : "已选 1 / 2，再选一次"}</span>
-          {first && second ? (
-            <Link className={mine.trayGo} href={compareLink(first, second)}>
-              对比 →
-            </Link>
-          ) : null}
-          <button type="button" className={mine.trayClear} onClick={() => setPicked([])}>
-            清除
-          </button>
-        </div>
-      ) : null}
-    </main>
-  );
+  async function remove(item: Listing) {
+    if (!window.confirm("删除“" + (item.app_name ?? "未命名应用") + "”的分析记录？")) return;
+    try { await deleteJob(item.id); setItems((current) => current?.filter((other) => other.id !== item.id)); }
+    catch { setError("删除失败，请稍后重试。"); }
+  }
+  return <main className={styles.main}>
+    <div className={styles.split}><h1 className={styles.heading}>分析记录</h1><Link href="/" className={styles.button}>上传应用</Link></div>
+    {error ? <p role="alert" className={styles.error}>{error}</p> : null}
+    {!items && !error ? <p className={styles.note}>正在加载…</p> : null}
+    {items?.length === 0 ? <p className={styles.note}>暂无分析记录。</p> : null}
+    <div className={styles.grid}>{items?.map((item) => <article key={item.id} className={styles.card}>
+      <div className={styles.split}><h2><Link href={"/jobs/" + item.id}>{item.app_name ?? "未命名应用"}</Link></h2><span className={styles.label}>{statuses[item.status] ?? item.status}</span></div>
+      <p className={styles.note}>{item.headline ?? item.error ?? "打开任务查看进度与报告。"}</p>
+      <div className={styles.meta}><span>{item.kind.toUpperCase()} · {formatBytes(item.size)}</span><span>{formatDate(item.created_at)}</span></div>
+      {item.status !== "running" ? <button type="button" className={styles.button + " " + styles.secondary} onClick={() => void remove(item)}>删除记录</button> : null}
+    </article>)}</div>
+  </main>;
 }

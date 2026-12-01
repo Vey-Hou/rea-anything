@@ -420,7 +420,7 @@ func (d *Docker) ImageLabel(ctx context.Context, image, key string) (string, err
 	return inspected.Config.Labels[key], nil
 }
 
-const KeyVariable = "ZENMUX_API_KEY"
+const KeyVariable = "DEEPSEEK_API_KEY"
 
 func RunnerEnvironment(key, proxy string) []string {
 	env := []string{KeyVariable + "=" + key}

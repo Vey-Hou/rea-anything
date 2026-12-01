@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Header, SiteNav } from "@/components/Site";
-import { SiteFooter } from "@/components/SiteFooter";
+
 import styles from "./formats.module.css";
 import { formatBytes, kindName, platformOf, supportNote, type Support } from "@/lib/format";
 import type { FormatSupport } from "@/lib/formats";
@@ -79,7 +79,7 @@ export default async function FormatsPage() {
           <p className={styles.asideText}>认不出的文件会在上传时拦下。用其他打包器做的安装程序可能被识别成普通可执行文件，这时只能分析安装器本身。</p>
         </aside>
       </main>
-      <SiteFooter />
+      
     </div>
   );
 }

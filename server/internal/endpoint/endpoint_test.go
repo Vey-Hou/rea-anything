@@ -19,7 +19,7 @@ func TestAddressesAreFound(t *testing.T) {
 	cases := map[string][]string{
 		"https url with path":     {"LING base https://api.ant-ling.com/v1/ site https://chat.ant-ling.com/platform/api", "api.ant-ling.com", "chat.ant-ling.com"},
 		"query string":            {"FEED = https://api.github.com/repos/wquguru/cicada/releases?per_page=20", "api.github.com"},
-		"bare host in prose":      {"POST 到 cicada.indaloop.app。也走 zenmux.ai/api/v1/，", "cicada.indaloop.app", "zenmux.ai"},
+		"bare host in prose":      {"POST 到 cicada.indaloop.app。也走 deepseek.ai/api/v1/，", "cicada.indaloop.app", "deepseek.ai"},
 		"plain http":              {`0x1000b5696 "http://captive.apple.com"（25 字节）`, "captive.apple.com"},
 		"private ipv4 with port":  {"connects to 10.20.30.40:8443 on start", "10.20.30.40"},
 		"public ipv4":             {"falls back to DNS 8.8.8.8 and 1.1.1.1.", "8.8.8.8", "1.1.1.1"},

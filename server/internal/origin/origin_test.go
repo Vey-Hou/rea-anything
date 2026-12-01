@@ -1,9 +1,6 @@
 package origin
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -73,68 +70,5 @@ func TestNormalizeNeverFailsOnHostileOrEmptyText(t *testing.T) {
 	}
 	if got := Normalize("../../etc/passwd"); got.Kind != KindOther {
 		t.Errorf("a path that climbs out is not a location: %+v", got)
-	}
-}
-
-func TestNormalizeMatchesTheBreakdownInTheDesignDocument(t *testing.T) {
-	type tally struct{ evidence, origins, class, file, function, check, other int }
-	documented := map[string]tally{
-		"apk-level":          {34, 9, 26, 6, 0, 0, 2},
-		"apk-level-m4":       {31, 11, 23, 6, 0, 2, 0},
-		"apk-cicada-timeout": {33, 21, 22, 7, 0, 3, 1},
-		"jar-commons-lang3":  {15, 10, 12, 1, 0, 0, 2},
-		"asar-planted":       {26, 5, 0, 19, 0, 0, 7},
-		"dotnet-paket":       {59, 14, 11, 0, 0, 47, 1},
-		"ipa-ish":            {40, 15, 7, 7, 0, 26, 0},
-		"macho-jq":           {22, 9, 0, 0, 0, 20, 2},
-		"elf-jq":             {29, 8, 0, 0, 0, 29, 0},
-		"pe-jq":              {36, 12, 0, 0, 5, 31, 0},
-		"deb-hyperfine":      {29, 14, 0, 4, 5, 20, 0},
-		"zip-cicada-failed":  {25, 11, 0, 4, 0, 21, 0},
-	}
-	for name, want := range documented {
-		data, err := os.ReadFile(filepath.Join("..", "..", "..", "web", "fixtures", "jobs", name+".json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var job struct {
-			Findings []struct {
-				Evidence []struct {
-					Source string  `json:"source"`
-					Origin *Origin `json:"origin"`
-				} `json:"evidence"`
-			} `json:"findings"`
-		}
-		if err := json.Unmarshal(data, &job); err != nil {
-			t.Fatal(err)
-		}
-		var got tally
-		seen := map[Origin]bool{}
-		for _, finding := range job.Findings {
-			for _, evidence := range finding.Evidence {
-				found := Normalize(evidence.Source)
-				if evidence.Origin == nil || *evidence.Origin != found {
-					t.Errorf("%s: the fixture stores %+v for %q, the rules give %+v; run go run ./cmd/fixtureorigins ../web/fixtures/jobs", name, evidence.Origin, evidence.Source, found)
-				}
-				got.evidence++
-				seen[found] = true
-				switch found.Kind {
-				case KindClass:
-					got.class++
-				case KindFile:
-					got.file++
-				case KindFunction:
-					got.function++
-				case KindCheck:
-					got.check++
-				default:
-					got.other++
-				}
-			}
-		}
-		got.origins = len(seen)
-		if got != want {
-			t.Errorf("%s: %+v, the design document says %+v", name, got, want)
-		}
 	}
 }

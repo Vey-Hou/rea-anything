@@ -21,13 +21,11 @@ export class ApiError extends Error {
 interface Created {
   job_id: string;
   reused?: boolean;
-  public?: boolean;
 }
 
 export interface Submitted {
   jobId: string;
   reused: boolean;
-  shared: boolean;
 }
 
 export interface SubmitOptions {
@@ -37,7 +35,7 @@ export interface SubmitOptions {
 }
 
 function submitted(created: Created): Submitted {
-  return { jobId: created.job_id, reused: created.reused === true, shared: created.public === true };
+  return { jobId: created.job_id, reused: created.reused === true };
 }
 
 async function parse<T>(response: Response): Promise<T> {
@@ -77,16 +75,6 @@ export interface ResumeStore {
 }
 
 export type ProgressListener = (sentBytes: number, totalBytes: number) => void;
-
-export const publishHeader = "X-Publish-Result";
-
-function keyHeaders(modelKey: string): Record<string, string> {
-  return modelKey === "" ? {} : { "X-Model-Key": modelKey };
-}
-
-function intakeHeaders(modelKey: string): Record<string, string> {
-  return { [publishHeader]: "agreed", ...keyHeaders(modelKey) };
-}
 
 interface Outgoing {
   method: string;
@@ -151,7 +139,7 @@ async function sessionState(id: string, size: number): Promise<Session | undefin
   return validSession(body, size) ? body : undefined;
 }
 
-async function openSession(file: File, modelKey: string, store: ResumeStore | undefined): Promise<Session> {
+async function openSession(file: File, store: ResumeStore | undefined): Promise<Session> {
   const remembered = store?.getItem(resumeKey(file));
   if (remembered) {
     const resumed = await sessionState(remembered, file.size).catch(() => undefined);
@@ -161,7 +149,7 @@ async function openSession(file: File, modelKey: string, store: ResumeStore | un
   const created = await parse<Session>(
     await fetch("/api/uploads/sessions", {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...intakeHeaders(modelKey) },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ filename: file.name, size: file.size }),
     }),
   );
@@ -195,8 +183,8 @@ function retryable(error: unknown): boolean {
   return !(error instanceof ApiError) || error.status >= 500 || error.status === 400;
 }
 
-async function uploadInParts(file: File, modelKey: string, onProgress: ProgressListener | undefined, store: ResumeStore | undefined, rerun: boolean): Promise<Submitted> {
-  const session = await openSession(file, modelKey, store);
+async function uploadInParts(file: File, onProgress: ProgressListener | undefined, store: ResumeStore | undefined, rerun: boolean): Promise<Submitted> {
+  const session = await openSession(file, store);
   onProgress?.(session.received, file.size);
   let failures = 0;
   while (session.received < file.size) {
@@ -215,7 +203,7 @@ async function uploadInParts(file: File, modelKey: string, onProgress: ProgressL
     onProgress?.(session.received, file.size);
   }
   const created = await parse<Created>(
-    await fetch(`/api/uploads/sessions/${encodeURIComponent(session.upload_id)}/complete${rerun ? "?rerun=1" : ""}`, { method: "POST", headers: keyHeaders(modelKey) }),
+    await fetch(`/api/uploads/sessions/${encodeURIComponent(session.upload_id)}/complete${rerun ? "?rerun=1" : ""}`, { method: "POST", headers: {} }),
   ).finally(() => store?.removeItem(resumeKey(file)));
   return submitted(created);
 }
@@ -228,86 +216,29 @@ function browserStore(): ResumeStore | undefined {
   }
 }
 
-export async function submitFile(file: File, modelKey: string, options: SubmitOptions = {}): Promise<Submitted> {
+export async function submitFile(file: File, options: SubmitOptions = {}): Promise<Submitted> {
   const store = "store" in options ? options.store : browserStore();
   const rerun = options.rerun === true;
-  if (file.size > singleRequestBytes) return uploadInParts(file, modelKey, options.onProgress, store, rerun);
+  if (file.size > singleRequestBytes) return uploadInParts(file, options.onProgress, store, rerun);
   const form = new FormData();
   form.append("file", file);
   const onProgress = options.onProgress;
   onProgress?.(0, file.size);
   const onBytes = onProgress ? (sent: number) => onProgress(Math.min(sent, file.size), file.size) : undefined;
-  return submitted(await parse<Created>(await send(rerun ? "/api/uploads?rerun=1" : "/api/uploads", { method: "POST", body: form, headers: intakeHeaders(modelKey) }, onBytes)));
+  return submitted(await parse<Created>(await send(rerun ? "/api/uploads?rerun=1" : "/api/uploads", { method: "POST", body: form, headers: {} }, onBytes)));
 }
 
-export async function uploadFile(file: File, modelKey: string, onProgress?: ProgressListener, store: ResumeStore | undefined = browserStore()): Promise<string> {
+export async function uploadFile(file: File, onProgress?: ProgressListener, store: ResumeStore | undefined = browserStore()): Promise<string> {
   const options: SubmitOptions = { store };
   if (onProgress) options.onProgress = onProgress;
-  return (await submitFile(file, modelKey, options)).jobId;
+  return (await submitFile(file, options)).jobId;
 }
 
 
-const linkRequirement = "仅支持公开的 https 下载链接（默认 443 端口，不含账号密码），如 https://example.com/app.apk。";
 
-export function linkProblem(value: string): string | undefined {
-  const trimmed = value.trim();
-  if (trimmed === "" || trimmed.length > 2048 || /\s/.test(trimmed)) return linkRequirement;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return linkRequirement;
-  }
-  if (parsed.protocol !== "https:" || parsed.hostname === "" || parsed.username !== "" || parsed.password !== "" || (parsed.port !== "" && parsed.port !== "443")) return linkRequirement;
-  return undefined;
-}
-
-export async function submitLink(link: string, modelKey: string, rerun = false): Promise<Submitted> {
-  const headers: Record<string, string> = { "Content-Type": "application/json", ...intakeHeaders(modelKey) };
-  const response = await fetch(rerun ? "/api/uploads/links?rerun=1" : "/api/uploads/links", { method: "POST", headers, body: JSON.stringify({ url: link.trim() }) });
-  return submitted(await parse<Created>(response));
-}
-
-export function linkErrorText(error: unknown): string {
-  if (!(error instanceof ApiError)) return "拉取文件失败，请检查网络后重试。";
-  switch (error.status) {
-    case 400:
-      return error.message.includes("key") ? "密钥格式有误，或服务端未开启自带密钥。" : linkRequirement;
-    case 404:
-      return "服务端未开启链接拉取功能，请直接上传文件。";
-    case 502:
-      return error.message.includes("non-public") ? "链接或它的跳转指向了内网地址或非 https 地址，服务端不会去取。" : "未能拉取该文件，请确认链接公开可访问，且直接指向文件本身而不是下载页。";
-    case 504:
-      return "下载超时，请稍后重试或直接上传文件。";
-    case 503:
-      return error.message.includes("download") ? "当前有其它下载任务进行中，请半分钟后重试。" : "当前排队人数较多，请稍后重试。";
-    default:
-      return uploadErrorText(error);
-  }
-}
-
-export async function retryJob(id: string, modelKey = ""): Promise<string> {
-  const headers: Record<string, string> = modelKey === "" ? {} : { "X-Model-Key": modelKey };
-  const created = await parse<Created>(await fetch(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: "POST", headers }));
+export async function retryJob(id: string): Promise<string> {
+  const created = await parse<Created>(await fetch(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }));
   return created.job_id;
-}
-
-export async function attachKey(id: string, modelKey: string): Promise<void> {
-  await parse<Created>(await fetch(`/api/jobs/${encodeURIComponent(id)}/key`, { method: "POST", headers: { "X-Model-Key": modelKey } }));
-}
-
-export function attachErrorText(error: unknown): string {
-  if (!(error instanceof ApiError)) return "提交失败，请检查网络后重试。";
-  switch (error.status) {
-    case 400:
-      return "密钥格式有误，或服务端未开启自带密钥。";
-    case 409:
-      return "该分析已开始，或已在使用个人密钥。";
-    case 404:
-      return "未找到该分析，或无权操作。";
-    default:
-      return "提交失败，请稍后重试。";
-  }
 }
 
 export function retryErrorText(error: unknown): string {
@@ -378,11 +309,6 @@ export async function fetchIntake(): Promise<Intake> {
   };
 }
 
-export function earlierText(shared: boolean): { notice: string; open: string; again: string } {
-  if (shared) return { notice: "该文件已有公开分析地图。", open: "直接查看", again: "仍要重新分析" };
-  return { notice: "你此前已分析过该文件。", open: "查看原结果", again: "重新分析" };
-}
-
 export function isFormatRefusal(error: unknown): boolean {
   return error instanceof ApiError && error.status === 415;
 }
@@ -401,13 +327,13 @@ export function uploadErrorText(error: unknown): string {
     case 429:
       if (error.message.includes("already")) return "已有分析任务正在排队或运行中，请等待其结束。";
       if (error.message.includes("network")) return "当前网络上传过于频繁，请一小时后重试。";
-      return "今日免费额度已用完，可改用个人密钥或明日再试。";
+      return "达到本机任务限制，请稍后重试。";
     case 503:
       return "当前排队人数较多，请稍后重试。";
     case 507:
       return "服务器存储空间不足，暂无法接收新文件，请稍后重试。";
     case 400:
-      return error.message.includes("key") ? "密钥格式有误，或服务端未开启自带密钥。" : "文件无法读取，请更换文件重试。";
+      return error.message.includes("key") ? "DeepSeek 密钥配置有误。" : "文件无法读取，请更换文件重试。";
     default:
       return "上传失败，请稍后重试。";
   }
