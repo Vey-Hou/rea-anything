@@ -7,6 +7,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 requests = []
+auxiliary_requests = []
 
 
 class Model(BaseHTTPRequestHandler):
@@ -20,6 +21,11 @@ class Model(BaseHTTPRequestHandler):
         assert body["model"] == "deepseek-flash"
         if body.get("tools"):
             requests.append(body)
+        else:
+            auxiliary_requests.append(body)
+        for message in body["messages"]:
+            if message["role"] == "assistant" and message.get("tool_calls"):
+                assert message.get("reasoning_content"), "thinking content lost before tool continuation"
         tools = [item["function"]["name"] for item in body.get("tools", [])]
         if tools and not any(item["role"] == "tool" for item in body["messages"]):
             name = next(name for name in tools if name.endswith("emit_finding"))
@@ -29,7 +35,7 @@ class Model(BaseHTTPRequestHandler):
                 "confidence": "observed",
                 "evidence": [{"source": "protocol-test", "detail": "仅为合成测试数据"}],
             }
-            delta = {"role": "assistant", "tool_calls": [{
+            delta = {"role": "assistant", "reasoning_content": "本地协议思考", "tool_calls": [{
                 "index": 0, "id": "call_local_check", "type": "function",
                 "function": {"name": name, "arguments": json.dumps(finding, ensure_ascii=False)},
             }]}
@@ -86,6 +92,7 @@ def main():
             findings = [json.loads(line) for line in (root / "out/findings.jsonl").read_text().splitlines()]
             assert len(findings) == 1 and findings[0]["label"] == "本地协议验证", findings
             assert len(requests) >= 2, len(requests)
+            assert not auxiliary_requests, "unmetered auxiliary model request"
             print("Protocol check passed: official model config, streaming response, tool call and tool result.")
     finally:
         server.shutdown()

@@ -101,7 +101,7 @@ describe("exportFilename", () => {
       { host: "10.0.0.5", kind: "ip", private: true, confidence: "inferred", findings: [2] },
     ];
     const markdown = toMarkdown({ ...job, endpoints });
-    expect(markdown).toContain("## 外联地址\n\n- `api.vendor.com`（https · 端口 8443；已发起请求；见发现 #1、#2）\n- `10.0.0.5`（内网；仅字符串；见发现 #2）");
+    expect(markdown).toContain("## 外联地址\n\n- `api.vendor.com`（https · 端口 8443；代码中存在请求；见发现 #1、#2）\n- `10.0.0.5`（内网；仅字符串；见发现 #2）");
     expect(markdown.indexOf("## 外联地址")).toBeLessThan(markdown.indexOf("## 发现"));
     expect(toExport({ ...job, endpoints }).endpoints).toEqual(endpoints);
     expect(toMarkdown(job)).not.toContain("外联地址");

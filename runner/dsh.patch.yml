@@ -61,3 +61,5 @@
   disabled: true
 - id: tool-plugin-manager
   disabled: true
+- id: session-title-llm
+  disabled: true

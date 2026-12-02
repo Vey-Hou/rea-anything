@@ -425,7 +425,7 @@ func TestTakenDownFileCannotBeAnalyzedAgain(t *testing.T) {
 	for name, token := range map[string]string{"the owner": published.OwnerToken, "a newcomer": ""} {
 		for _, path := range []string{"/api/uploads", "/api/uploads?rerun=1"} {
 			resp, data := f.postTo(t, path, token, "file", "again.apk", apk(t))
-			if resp.StatusCode != http.StatusUnavailableForLegalReasons || !strings.Contains(string(data), appealAddress) {
+			if resp.StatusCode != http.StatusUnavailableForLegalReasons || !strings.Contains(string(data), takenDownMessage) {
 				t.Errorf("%s uploading to %s: %d %s", name, path, resp.StatusCode, data)
 			}
 		}

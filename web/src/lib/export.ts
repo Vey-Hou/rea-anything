@@ -54,7 +54,7 @@ function lens(heading: string, value: Lens | undefined): string[] {
 }
 
 function endpointLine(endpoint: Endpoint): string {
-  const notes = [endpointVia(endpoint), endpoint.private ? "内网" : "", endpoint.confidence === "observed" ? "已发起请求" : "仅字符串", `见发现 ${endpoint.findings.map((seq) => `#${seq}`).join("、")}`];
+  const notes = [endpointVia(endpoint), endpoint.private ? "内网" : "", endpoint.confidence === "observed" ? "代码中存在请求" : "仅字符串", `见发现 ${endpoint.findings.map((seq) => `#${seq}`).join("、")}`];
   return `- ${code(endpointAddress(endpoint))}（${notes.filter((note) => note !== "").join("；")}）`;
 }
 

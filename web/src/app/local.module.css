@@ -1,4 +1,4 @@
-.main { max-width: 1120px; margin: 0 auto; padding: 56px 28px 80px; }
+.main { overflow-wrap: anywhere; max-width: 1120px; margin: 0 auto; padding: 56px 28px 80px; }
 .heading { font-size: clamp(28px, 4vw, 42px); font-weight: 550; letter-spacing: -.04em; margin: 0 0 12px; }
 .note { color: #a6a6a0; font-size: 14px; line-height: 1.7; }
 .panel { padding: 28px; margin-top: 28px; border: 1px solid #30302d; border-radius: 16px; background: #161615; }

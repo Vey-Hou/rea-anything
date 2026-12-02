@@ -313,7 +313,7 @@ export function isFormatRefusal(error: unknown): boolean {
   return error instanceof ApiError && error.status === 415;
 }
 
-export const takenDownText = "该文件此前因举报已被下架，不再接受分析。如有异议请发邮件至 hello@wqu.guru。";
+export const takenDownText = "该文件在本地数据库中被停用，暂无法分析，请联系本机管理员。";
 
 export function uploadErrorText(error: unknown): string {
   if (!(error instanceof ApiError)) return "上传失败，请检查网络后重试。";

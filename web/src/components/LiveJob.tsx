@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { fetchJob, retryJob, retryErrorText } from "@/lib/api";
 import { exportFilename, toExport, toMarkdown } from "@/lib/export";
-import { formatBytes, initialOf } from "@/lib/format";
+import { confidenceText, formatBytes, initialOf } from "@/lib/format";
 import { isTerminal, type Job } from "@/lib/types";
 import { FindingsView } from "./FindingsView";
 import type { MapSelection } from "./EvidenceMap";
@@ -57,7 +57,7 @@ export function LiveJob({ initial }: { initial: Job }) {
     {job.findings.length > 0 ? <>
       <div className={styles.tabs}><button type="button" className={styles.button + " " + styles.secondary} aria-pressed={view === "map"} onClick={() => setView("map")}>证据图</button><button type="button" className={styles.button + " " + styles.secondary} aria-pressed={view === "list"} onClick={() => setView("list")}>发现列表</button>{selection ? <button type="button" className={styles.button + " " + styles.secondary} onClick={() => setSelection(undefined)}>显示全部</button> : null}</div>
       <FindingsView findings={job.findings} name={name} initial={initialOf(name)} phase={active ? job.status === "queued" ? "queue" : "running" : "idle"} ahead={job.queue_position} settled={!active} label="分析证据" view={view} selection={selection} onSelect={setSelection} />
-      <div className={styles.grid}>{selected.map((finding) => <article key={finding.seq} className={styles.card}><span className={styles.label}>{finding.confidence === "observed" ? "实证" : "推断"}</span><h2>{finding.label}</h2><p>{finding.summary}</p>{finding.evidence.map((evidence, index) => <div key={index}><strong>{evidence.source}</strong><pre className={styles.code}>{evidence.detail}</pre></div>)}</article>)}</div>
+      <div className={styles.grid}>{selected.map((finding) => <article key={finding.seq} className={styles.card}><span className={styles.label}>{confidenceText(finding.confidence)}</span><h2>{finding.label}</h2><p>{finding.summary}</p>{finding.evidence.map((evidence, index) => <div key={index}><strong>{evidence.source}</strong><pre className={styles.code}>{evidence.detail}</pre></div>)}</article>)}</div>
     </> : null}
     {job.endpoints && job.endpoints.length > 0 ? <section className={styles.panel}><h2>网络地址</h2><ul>{job.endpoints.map((endpoint) => <li key={endpoint.host}>{endpoint.host}{endpoint.ports?.length ? "：" + endpoint.ports.join(", ") : ""}{endpoint.private ? "（内网）" : ""}</li>)}</ul></section> : null}
     {job.report ? <section className={styles.panel}><h2>分析报告</h2><div className={styles.report}>{job.report}</div></section> : null}

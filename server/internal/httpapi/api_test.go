@@ -51,7 +51,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	mux := http.NewServeMux()
 	api.Routes(mux)
-	server := httptest.NewServer(mux)
+	server := httptest.NewServer(http.NewCrossOriginProtection().Handler(mux))
 	t.Cleanup(func() {
 		server.Close()
 		if err := db.Close(); err != nil {

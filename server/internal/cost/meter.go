@@ -3,6 +3,7 @@ package cost
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 )
@@ -20,6 +21,11 @@ type Limits struct {
 }
 
 func (l Limits) valid() bool {
+	for _, value := range []float64{l.RunUSD, l.DailyUSD, l.TotalUSD} {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return false
+		}
+	}
 	return l.RunUSD > 0 && l.DailyUSD >= 0 && l.TotalUSD >= 0 && (l.DailyUSD > 0 || l.TotalUSD > 0)
 }
 

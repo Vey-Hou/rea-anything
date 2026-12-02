@@ -160,7 +160,7 @@ func runAPI(ctx context.Context, args []string, stderr io.Writer) error {
 		metricsDone <- serve(both, metricsListener, api.Metrics())
 		stop()
 	}()
-	publicErr := serve(both, listener, mux)
+	publicErr := serve(both, listener, http.NewCrossOriginProtection().Handler(mux))
 	stop()
 	return errors.Join(publicErr, <-metricsDone, db.Close())
 }

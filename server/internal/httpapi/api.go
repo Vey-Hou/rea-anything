@@ -277,9 +277,7 @@ func (a *API) reuse(w http.ResponseWriter, r *http.Request, saved store.Upload, 
 	return true
 }
 
-const takenDownMessage = "this file was taken down after a report and cannot be analyzed again; appeals go to " + appealAddress
-
-const appealAddress = "hello@wqu.guru"
+const takenDownMessage = "this file is disabled in the local database; delete the record or contact the local administrator"
 
 func (a *API) refuseTakenDown(w http.ResponseWriter) {
 	a.fail(w, http.StatusUnavailableForLegalReasons, takenDownMessage)

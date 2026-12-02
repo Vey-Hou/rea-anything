@@ -22,6 +22,6 @@ describe("endpoints", () => {
   });
 
   it("copies one address per line", () => {
-    expect(endpointLines(list).split("\n")).toEqual(["api.vendor.com\thttps · 端口 8443\t已发起请求", "[2001:db8::1]\twss\t仅字符串", "10.0.0.5\t内网，仅字符串"]);
+    expect(endpointLines(list).split("\n")).toEqual(["api.vendor.com\thttps · 端口 8443\t代码中存在请求", "[2001:db8::1]\twss\t仅字符串", "10.0.0.5\t内网，仅字符串"]);
   });
 });
